@@ -70,6 +70,7 @@ final class VoskEngine {
         volatile boolean running = true;
         long dataBytes = 0;
         AudioDsp.HighPass highPass;
+        AudioDsp.Agc agc;
 
         Live(AudioRecord audio, Recognizer recognizer, RandomAccessFile file, Listener listener) {
             this.audio = audio;
@@ -198,6 +199,7 @@ final class VoskEngine {
 
         Live live = new Live(audio, recognizer, file, listener);
         live.highPass = new AudioDsp.HighPass(RATE, HIGH_PASS_HZ);
+        live.agc = new AudioDsp.Agc();
         audio.startRecording();
         live.thread = new Thread(() -> loop(live), "baronote-live");
         live.thread.start();
@@ -234,6 +236,7 @@ final class VoskEngine {
                 if (live.recognizer != null) {
                     // The file keeps the original audio; only the recognizer gets the conditioned signal.
                     highPassBytes(buffer, n, live.highPass);
+                    agcBytes(buffer, n, live.agc);
                     if (live.recognizer.acceptWaveForm(buffer, n)) {
                         emitFinal(live, live.recognizer.getResult());
                     } else {
@@ -302,12 +305,14 @@ final class VoskEngine {
             raf.seek(WAV_HEADER);
             long total = Math.max(1, raf.length() - WAV_HEADER);
             AudioDsp.HighPass hp = new AudioDsp.HighPass(RATE, HIGH_PASS_HZ);
+            AudioDsp.Agc agc = new AudioDsp.Agc();
             byte[] buffer = new byte[3200];
             long done = 0;
             int last = -1;
             int n;
             while ((n = raf.read(buffer)) != -1) {
                 highPassBytes(buffer, n, hp);
+                agcBytes(buffer, n, agc);
                 sink.pcm(buffer, n);
                 done += n;
                 int p = (int) (done * 100 / total);
@@ -341,6 +346,7 @@ final class VoskEngine {
         int channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
         AudioDsp.Resampler resampler = new AudioDsp.Resampler(sourceRate, RATE);
         AudioDsp.HighPass highPass = new AudioDsp.HighPass(RATE, HIGH_PASS_HZ);
+        AudioDsp.Agc agc = new AudioDsp.Agc();
 
         MediaCodec codec = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME));
         codec.configure(format, null, null, 0);
@@ -388,13 +394,13 @@ final class VoskEngine {
                             for (int c = 0; c < channels; c++) sum += samples.get();
                             mono[f] = sum / channels;
                         }
-                        emit(resampler.push(mono, mono.length, false), highPass, sink);
+                        emit(resampler.push(mono, mono.length, false), highPass, agc, sink);
                     }
                     codec.releaseOutputBuffer(outIndex, false);
                     if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outputDone = true;
                 }
             }
-            emit(resampler.push(new float[0], 0, true), highPass, sink);
+            emit(resampler.push(new float[0], 0, true), highPass, agc, sink);
         } finally {
             codec.stop();
             codec.release();
@@ -413,12 +419,22 @@ final class VoskEngine {
         }
     }
 
-    /** Converts resampled samples (16-bit scale) to PCM bytes, high-passes them, and passes them to the sink. */
-    private static void emit(float[] samples, AudioDsp.HighPass hp, Sink sink) throws Exception {
+    /** Levels 16-bit little-endian PCM toward a consistent volume, in place (see AudioDsp.Agc). */
+    private static void agcBytes(byte[] b, int n, AudioDsp.Agc agc) {
+        for (int i = 0; i + 1 < n; i += 2) {
+            short s = (short) ((b[i] & 0xff) | (b[i + 1] << 8));
+            int v = clamp(Math.round(agc.process(s)));
+            b[i] = (byte) v;
+            b[i + 1] = (byte) (v >> 8);
+        }
+    }
+
+    /** Converts resampled samples (16-bit scale) to PCM bytes, conditions them, and passes them to the sink. */
+    private static void emit(float[] samples, AudioDsp.HighPass hp, AudioDsp.Agc agc, Sink sink) throws Exception {
         if (samples.length == 0) return;
         byte[] bytes = new byte[samples.length * 2];
         for (int i = 0; i < samples.length; i++) {
-            int v = clamp(Math.round(hp.process(samples[i])));
+            int v = clamp(Math.round(agc.process(hp.process(samples[i]))));
             bytes[2 * i] = (byte) v;
             bytes[2 * i + 1] = (byte) (v >> 8);
         }
