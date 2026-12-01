@@ -1,0 +1,19 @@
+.venv/
+__pycache__/
+*.pyc
+backend/baronote.db
+backend/uploads/
+backend/.env
+frontend/node_modules/
+frontend/.next/
+frontend/.env.local
+# Screenshots left at the project root (app icons under frontend/ are kept)
+/*.png
+.playwright-mcp/
+
+# runtime
+.run/
+logs/
+
+# TypeScript incremental build cache
+*.tsbuildinfo
