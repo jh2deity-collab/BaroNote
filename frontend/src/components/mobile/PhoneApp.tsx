@@ -4,6 +4,7 @@ import { motion } from "framer-motion";
 import { CheckCircle2, CloudOff, Link2, Loader2, LogOut, Mic, RefreshCw, Square, UploadCloud } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Waveform } from "@/components/Waveform";
+import { InstallPrompt } from "@/components/mobile/InstallPrompt";
 import { getRecognitionCtor, recognitionErrorMessage, type RecognitionEvent, type SpeechRecognitionLike } from "@/lib/speech";
 import { flushQueue, forgetDevice, loadDevice, pair, startSync, subscribeSync, type PairedDevice, type SyncState } from "@/lib/device";
 import { phoneStore, type PendingRecording } from "@/lib/phone-store";
@@ -464,7 +465,11 @@ export function PhoneApp() {
   }, []);
 
   if (device === undefined) return <Shell><div className="flex flex-1 items-center justify-center"><Loader2 className="h-6 w-6 animate-spin text-ink-muted" /></div></Shell>;
-  if (!device) return <PairScreen onPaired={setDevice} />;
-  return <RecordScreen device={device} onUnpair={() => setDevice(null)} />;
+  return (
+    <>
+      {device ? <RecordScreen device={device} onUnpair={() => setDevice(null)} /> : <PairScreen onPaired={setDevice} />}
+      <InstallPrompt />
+    </>
+  );
 }
 
