@@ -24,6 +24,12 @@
 
         </activity>
 
+        <!-- Auto call recording: listens for calls while enabled and records the answered ones. -->
+        <service
+            android:name=".callrec.CallRecordingService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -38,6 +44,12 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- Recording on the phone (the phone app's microphone capture). -->
+    <!-- Recording on the phone (the phone app's microphone capture, and auto call recording). -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Auto call recording: detect when a call is answered or ends. -->
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <!-- Keep the call listener running in the background with a visible notification. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 </manifest>

@@ -1,48 +1,48 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs><clipPath id="shape"><rect width="1024" height="1024" rx="232"/></clipPath></defs>
+  
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#22D3EE"/>
+      <stop offset="0" stop-color="#38BDF8"/>
       <stop offset="0.5" stop-color="#6366F1"/>
-      <stop offset="1" stop-color="#9333EA"/>
+      <stop offset="1" stop-color="#C026D3"/>
     </linearGradient>
-    <radialGradient id="hl" cx="0.28" cy="0.14" r="0.8">
-      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.46"/>
+    <radialGradient id="glow" cx="0.5" cy="0.08" r="0.8">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.42"/>
       <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="shade" cx="0.92" cy="1" r="0.85">
+    <radialGradient id="depth" cx="0.5" cy="1.02" r="0.85">
       <stop offset="0" stop-color="#1E1B4B" stop-opacity="0.5"/>
       <stop offset="1" stop-color="#1E1B4B" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="capsule" x1="0" y1="0" x2="0" y2="1">
+    <linearGradient id="glyph" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#FFFFFF"/>
-      <stop offset="1" stop-color="#DCE3FF"/>
+      <stop offset="1" stop-color="#E0E7FF"/>
     </linearGradient>
-    <filter id="lift" x="-25%" y="-25%" width="150%" height="150%">
-      <feDropShadow dx="0" dy="16" stdDeviation="20" flood-color="#1E1B4B" flood-opacity="0.38"/>
+    <linearGradient id="wave" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#A5F3FC"/>
+      <stop offset="1" stop-color="#FAE8FF"/>
+    </linearGradient>
+    <filter id="lift" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="18" stdDeviation="22" flood-color="#1E1B4B" flood-opacity="0.42"/>
     </filter>
   </defs>
-  <rect width="1024" height="1024" rx="232" fill="url(#bg)"/>
-  <rect width="1024" height="1024" rx="232" fill="url(#hl)"/>
-  <rect width="1024" height="1024" rx="232" fill="url(#shade)"/>
-  <rect x="6" y="6" width="1012" height="1012" rx="226" fill="none" stroke="#FFFFFF" stroke-opacity="0.2" stroke-width="12"/>
-  <g transform="translate(512 512) scale(1.0) translate(-512 -512)">
-    <circle cx="512" cy="500" r="300" fill="#FFFFFF" fill-opacity="0.1"/>
-    <g filter="url(#lift)">
-      <rect x="432" y="236" width="160" height="290" rx="80" fill="url(#capsule)"/>
-      <path d="M352 452 Q352 650 512 650 Q672 650 672 452" fill="none" stroke="#FFFFFF" stroke-width="34" stroke-linecap="round"/>
-      <line x1="512" y1="650" x2="512" y2="752" stroke="#FFFFFF" stroke-width="34" stroke-linecap="round"/>
-      <line x1="418" y1="752" x2="606" y2="752" stroke="#FFFFFF" stroke-width="34" stroke-linecap="round"/>
-    </g>
-    <rect x="462" y="318" width="100" height="12" rx="6" fill="#4338CA" fill-opacity="0.28"/>
-    <rect x="462" y="364" width="100" height="12" rx="6" fill="#4338CA" fill-opacity="0.28"/>
-    <rect x="462" y="410" width="100" height="12" rx="6" fill="#4338CA" fill-opacity="0.28"/>
-    <rect x="200" y="440" width="26" height="120" rx="13" fill="#FFFFFF" fill-opacity="0.78"/>
-    <rect x="250" y="400" width="26" height="200" rx="13" fill="#FFFFFF" fill-opacity="0.78"/>
-    <rect x="300" y="460" width="26" height="80" rx="13" fill="#FFFFFF" fill-opacity="0.78"/>
-    <rect x="698" y="460" width="26" height="80" rx="13" fill="#FFFFFF" fill-opacity="0.78"/>
-    <rect x="748" y="400" width="26" height="200" rx="13" fill="#FFFFFF" fill-opacity="0.78"/>
-    <rect x="798" y="440" width="26" height="120" rx="13" fill="#FFFFFF" fill-opacity="0.78"/>
-    <path d="M800 170 Q806 210 846 216 Q806 222 800 262 Q794 222 754 216 Q794 210 800 170Z" fill="#FFFFFF"/>
+  <g clip-path="url(#shape)">
+         <rect width="1024" height="1024" fill="url(#bg)"/>
+         <rect width="1024" height="1024" fill="url(#glow)"/>
+         <rect width="1024" height="1024" fill="url(#depth)"/>
+       </g>
+  <g transform="translate(0 0) scale(1)">
+  <circle cx="512" cy="430" r="300" fill="#FFFFFF" fill-opacity="0.08"/>
+  <g filter="url(#lift)" transform="translate(224 142) scale(24)">
+    <path fill="url(#glyph)" d="M6.62 10.79c1.44 2.83 3.76 5.14 6.59 6.59l2.2-2.2c.27-.27.67-.36 1.02-.24 1.12.37 2.33.57 3.57.57.55 0 1 .45 1 1V20c0 .55-.45 1-1 1-9.39 0-17-7.61-17-17 0-.55.45-1 1-1h3.5c.55 0 1 .45 1 1 0 1.25.2 2.45.57 3.57.11.35.03.74-.25 1.02l-2.2 2.2z"/>
   </g>
-  
+  <g fill="url(#wave)">
+    <rect x="332" y="742" width="40" height="96" rx="20"/>
+    <rect x="412" y="702" width="40" height="176" rx="20"/>
+    <rect x="492" y="662" width="40" height="256" rx="20"/>
+    <rect x="572" y="702" width="40" height="176" rx="20"/>
+    <rect x="652" y="742" width="40" height="96" rx="20"/>
+  </g>
+  <path fill="#FFFFFF" d="M812 160 Q818 200 858 206 Q818 212 812 252 Q806 212 766 206 Q806 200 812 160Z"/></g>
 </svg>
