@@ -11,28 +11,11 @@ import type {
   SessionSummary,
 } from "./types";
 
-// Same-origin by default (Next rewrites /api to the backend), so phones on the LAN work over HTTPS.
-// Set NEXT_PUBLIC_API_URL to call a backend on another origin directly.
-// Where the API lives. Local app: same origin (Next proxies /api). Phone app on GitHub Pages: the server
-// address the user entered on the phone (stored on the device).
-export const PAGES_BUILD = process.env.NEXT_PUBLIC_PAGES === "1";
-const SERVER_KEY = "baronote.server";
-
+// Same-origin by default (Next rewrites /api to the backend). Set NEXT_PUBLIC_API_URL to call another origin.
 export function getApiBase(): string {
-  if (PAGES_BUILD && typeof window !== "undefined") {
-    const saved = window.localStorage.getItem(SERVER_KEY);
-    if (saved) return saved.replace(/\/+$/, "");
-  }
   return (process.env.NEXT_PUBLIC_API_URL ?? "").replace(/\/+$/, "");
 }
 
-export function getServerAddress(): string {
-  return typeof window === "undefined" ? "" : window.localStorage.getItem(SERVER_KEY) ?? "";
-}
-
-export function setServerAddress(url: string) {
-  window.localStorage.setItem(SERVER_KEY, url.trim().replace(/\/+$/, ""));
-}
 const BACKEND_LABEL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 export class ApiError extends Error {

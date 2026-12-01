@@ -65,10 +65,6 @@ export async function importCallRecordings(): Promise<number> {
         duration_sec: Math.round(file.duration_ms / 100) / 10,
         filename: "call.m4a",
         blob: base64ToBlob(base64, "audio/mp4"),
-        transcript: [],
-        attempts: 0,
-        last_error: null,
-        uploaded_at: null,
       };
       await phoneStore.put(item);
       imported += 1;

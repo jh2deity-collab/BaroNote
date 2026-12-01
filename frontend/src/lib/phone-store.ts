@@ -1,5 +1,4 @@
-// Offline queue for the phone: recordings wait here in IndexedDB until they are uploaded.
-// Blobs are too large for localStorage, so IndexedDB is used.
+// On-device library for the phone: recordings are kept in IndexedDB (blobs are too large for localStorage).
 
 export interface PendingRecording {
   client_ref: string;
@@ -8,11 +7,6 @@ export interface PendingRecording {
   duration_sec: number;
   filename: string;
   blob: Blob;
-  transcript: { speaker_name: string; start_sec: number; end_sec: number; text: string }[];
-  attempts: number;
-  last_error: string | null;
-  /** Set once the desktop server has accepted the recording. Recordings stay on the phone either way. */
-  uploaded_at?: string | null;
 }
 
 const DB_NAME = "baronote-phone";

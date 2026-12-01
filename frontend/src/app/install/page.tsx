@@ -93,13 +93,6 @@ export default function InstallPage() {
                 <Step n={3}><span className="text-accent-cyan">홈 화면에 추가</span>를 선택합니다.</Step>
               </ol>
             </Card>
-
-            <Card className="border-accent-indigo/25 bg-accent-indigo/[0.06] p-5">
-              <p className="text-xs leading-relaxed text-ink-muted">
-                <span className="font-medium text-ink">처음 연결할 때:</span> 휴대폰 앱의 <span className="text-ink">서버 주소</span>에 녹음을 받을
-                BaroNote 서버의 HTTPS 주소를 입력하고, 데스크톱에 표시된 6자리 연결 코드를 입력하세요.
-              </p>
-            </Card>
           </div>
         </div>
       </div>

@@ -10,9 +10,8 @@ export const formatTotal = (sec: number) => {
   return h > 0 ? `${h}시간 ${m}분` : `${m}분`;
 };
 
-// Only the fields the list shows. Used to skip re-renders (and restart playback) on every poll.
-export const signature = (items: PendingRecording[]) =>
-  items.map((i) => `${i.client_ref}:${i.uploaded_at ?? ""}:${i.last_error ?? ""}`).join("|");
+// Used to skip re-renders (and restart playback) on every poll.
+export const signature = (items: PendingRecording[]) => items.map((i) => i.client_ref).join("|");
 
 export function uuid(): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) return crypto.randomUUID().replace(/-/g, "");

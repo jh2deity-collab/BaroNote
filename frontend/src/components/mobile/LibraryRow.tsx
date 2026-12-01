@@ -7,15 +7,7 @@ import type { PendingRecording } from "@/lib/phone-store";
 import { cn, formatClock } from "@/lib/utils";
 
 /** One saved recording: play it here, or delete it from this phone. */
-export function LibraryRow({
-  item,
-  connected,
-  onDelete,
-}: {
-  item: PendingRecording;
-  connected: boolean;
-  onDelete: (item: PendingRecording) => void;
-}) {
+export function LibraryRow({ item, onDelete }: { item: PendingRecording; onDelete: (item: PendingRecording) => void }) {
   const [open, setOpen] = useState(false);
   const [url, setUrl] = useState<string | null>(null);
 
@@ -29,14 +21,6 @@ export function LibraryRow({
   }, [open, item.client_ref]);
 
   const isCall = item.client_ref.startsWith("call-");
-  const sent = Boolean(item.uploaded_at);
-  const state = sent
-    ? { label: "데스크톱에 올림", tone: "text-emerald-300" }
-    : item.last_error && connected
-      ? { label: "재시도 대기", tone: "text-amber-200" }
-      : connected
-        ? { label: "업로드 대기", tone: "text-ink-muted" }
-        : { label: "이 휴대폰에 저장", tone: "text-ink-muted" };
 
   return (
     <li className="overflow-hidden rounded-2xl border border-white/[0.06] bg-obsidian/60">
@@ -57,7 +41,7 @@ export function LibraryRow({
             <span className="truncate">{item.title}</span>
           </p>
           <p className="mt-0.5 truncate text-[11px] text-ink-muted">
-            {formatRecorded(item.recorded_at)} · {formatClock(item.duration_sec)} · <span className={state.tone}>{state.label}</span>
+            {formatRecorded(item.recorded_at)} · {formatClock(item.duration_sec)} · {isCall ? "통화 자동 녹음" : "직접 녹음"}
           </p>
         </div>
         <button

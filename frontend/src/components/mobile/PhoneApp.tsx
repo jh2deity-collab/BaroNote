@@ -1,11 +1,10 @@
 "use client";
 
 import { motion } from "framer-motion";
-import { CheckCircle2, CloudOff, HardDrive, Loader2, Mic, RefreshCw, Settings, Square, UploadCloud } from "lucide-react";
+import { Mic, Square } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Waveform } from "@/components/Waveform";
 import { AutoCallCard, CallConsentDialog } from "@/components/mobile/AutoCallCard";
-import { ConnectSheet } from "@/components/mobile/ConnectSheet";
 import { InstallPrompt } from "@/components/mobile/InstallPrompt";
 import { LibraryRow } from "@/components/mobile/LibraryRow";
 import {
@@ -16,7 +15,6 @@ import {
   isNativeApp,
   resumeAutoCall,
 } from "@/lib/call-recorder";
-import { flushQueue, loadDevice, startSync, subscribeSync, type PairedDevice, type SyncState } from "@/lib/device";
 import { formatRecorded, formatTotal, signature, uuid } from "@/lib/phone-format";
 import { phoneStore, type PendingRecording } from "@/lib/phone-store";
 import { getRecognitionCtor, recognitionErrorMessage, type RecognitionEvent, type SpeechRecognitionLike } from "@/lib/speech";
@@ -39,10 +37,9 @@ interface Phrase {
 }
 
 /* ------------------------------------------------------------------ */
-/* Home: recording, auto call recording and the local library          */
+/* Home: recording, automatic call recording and the local library    */
 /* ------------------------------------------------------------------ */
-function Home({ device, onOpenConnect }: { device: PairedDevice | null; onOpenConnect: () => void }) {
-  const connected = device !== null;
+function Home() {
   const native = isNativeApp();
 
   const [recording, setRecording] = useState(false);
@@ -52,7 +49,6 @@ function Home({ device, onOpenConnect }: { device: PairedDevice | null; onOpenCo
   const [phrases, setPhrases] = useState<Phrase[]>([]);
   const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
   const [library, setLibrary] = useState<PendingRecording[]>([]);
-  const [sync, setSync] = useState<SyncState>({ online: true, syncing: false, pending: 0, lastError: null });
   const [error, setError] = useState<string | null>(null);
   const [liveText, setLiveText] = useState<boolean | null>(null);
 
@@ -82,8 +78,6 @@ function Home({ device, onOpenConnect }: { device: PairedDevice | null; onOpenCo
     setLiveText(getRecognitionCtor() !== null);
     setAutoOn(autoCallWanted());
     void resumeAutoCall().catch(() => undefined);
-    const stopSync = startSync();
-    const unsub = subscribeSync(setSync);
     const pull = () => void importCallRecordings().catch(() => 0).then(() => refreshLibrary());
     pull();
     const timer = window.setInterval(pull, 15000);
@@ -92,8 +86,6 @@ function Home({ device, onOpenConnect }: { device: PairedDevice | null; onOpenCo
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => {
-      stopSync();
-      unsub();
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
       runningRef.current = false;
@@ -233,15 +225,10 @@ function Home({ device, onOpenConnect }: { device: PairedDevice | null; onOpenCo
       duration_sec: Math.round(((Date.now() - startedAtRef.current) / 1000) * 10) / 10,
       filename: `recording${ext}`,
       blob,
-      transcript: phrasesRef.current.map((p) => ({ speaker_name: "나", start_sec: p.start, end_sec: p.end, text: p.text })),
-      attempts: 0,
-      last_error: null,
-      uploaded_at: null,
     };
     try {
       await phoneStore.put(item);
       await refreshLibrary();
-      void flushQueue(); // no-op until the phone is connected to a server
     } catch (e) {
       setError(`이 기기에 저장하지 못했습니다: ${errorText(e)}`);
     }
@@ -263,10 +250,7 @@ function Home({ device, onOpenConnect }: { device: PairedDevice | null; onOpenCo
   };
 
   const removeRecording = async (item: PendingRecording) => {
-    const message = item.uploaded_at
-      ? "이 휴대폰에서 녹음을 지울까요? 데스크톱에 올라간 기록은 그대로 남습니다."
-      : "아직 서버에 올리지 않은 녹음입니다. 지우면 되돌릴 수 없습니다. 삭제할까요?";
-    if (!confirm(message)) return;
+    if (!confirm("이 녹음을 지울까요? 지우면 되돌릴 수 없습니다.")) return;
     await phoneStore.remove(item.client_ref);
     await refreshLibrary();
   };
@@ -297,42 +281,16 @@ function Home({ device, onOpenConnect }: { device: PairedDevice | null; onOpenCo
     }
   };
 
-  const status = !connected
-    ? { label: "이 휴대폰", tone: "text-sky-300", Icon: HardDrive }
-    : !sync.online
-      ? { label: "오프라인", tone: "text-amber-300", Icon: CloudOff }
-      : sync.syncing
-        ? { label: "업로드 중", tone: "text-accent-cyan", Icon: UploadCloud }
-        : sync.pending > 0
-          ? { label: `대기 ${sync.pending}건`, tone: "text-amber-200", Icon: RefreshCw }
-          : { label: "동기화됨", tone: "text-emerald-300", Icon: CheckCircle2 };
-
   const totalSec = library.reduce((sum, q) => sum + q.duration_sec, 0);
-  const waiting = connected && library.some((q) => !q.uploaded_at);
 
   return (
     <div className="mx-auto flex min-h-[100dvh] w-full max-w-md flex-col gap-5 bg-obsidian bg-[radial-gradient(110%_55%_at_50%_-10%,rgba(139,92,246,0.30),transparent_60%),radial-gradient(80%_50%_at_100%_100%,rgba(56,189,248,0.18),transparent_60%)] px-5 pb-8 pt-[max(1.25rem,env(safe-area-inset-top))] text-ink">
-      <header className="flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={`${BASE}/brand.svg`} alt="" className="h-9 w-9 rounded-xl shadow-lg shadow-indigo-500/30" />
-          <div className="min-w-0">
-            <p className="text-[15px] font-semibold tracking-tight">BaroNote</p>
-            <p className="truncate text-[11px] text-ink-muted">{connected ? device.name : "휴대폰 녹음"}</p>
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <div className={cn("flex items-center gap-1.5 rounded-full border border-line bg-surface/80 px-3 py-1.5 text-xs", status.tone)}>
-            <status.Icon className={cn("h-3.5 w-3.5", sync.syncing && "animate-spin")} />
-            {status.label}
-          </div>
-          <button
-            onClick={onOpenConnect}
-            aria-label="서버 연결"
-            className="grid h-9 w-9 place-items-center rounded-full border border-line bg-surface/80 text-ink-muted transition hover:text-ink active:scale-95"
-          >
-            <Settings className="h-4 w-4" />
-          </button>
+      <header className="flex items-center gap-3">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={`${BASE}/brand.svg`} alt="" className="h-9 w-9 rounded-xl shadow-lg shadow-indigo-500/30" />
+        <div className="min-w-0">
+          <p className="text-[15px] font-semibold tracking-tight">BaroNote</p>
+          <p className="text-[11px] text-ink-muted">휴대폰 녹음</p>
         </div>
       </header>
 
@@ -380,9 +338,6 @@ function Home({ device, onOpenConnect }: { device: PairedDevice | null; onOpenCo
       {autoError && <p className="rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-center text-xs text-red-200">{autoError}</p>}
 
       {error && <p className="rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-center text-xs text-red-200">{error}</p>}
-      {!error && connected && sync.lastError && !recording && (
-        <p className="rounded-xl border border-amber-400/30 bg-amber-400/10 p-3 text-center text-xs text-amber-100">{sync.lastError}</p>
-      )}
 
       {(recording || phrases.length > 0 || interim) && (
         <section className="w-full rounded-2xl border border-white/[0.06] bg-surface/60 p-4 backdrop-blur-sm">
@@ -401,23 +356,12 @@ function Home({ device, onOpenConnect }: { device: PairedDevice | null; onOpenCo
       )}
 
       <section className="w-full">
-        <div className="mb-3 flex items-end justify-between px-1">
-          <div>
-            <p className="text-[11px] uppercase tracking-[0.18em] text-ink-muted">내 녹음</p>
-            {library.length > 0 && (
-              <p className="mt-0.5 text-xs text-ink-muted">
-                {library.length}개 · 총 {formatTotal(totalSec)}
-              </p>
-            )}
-          </div>
-          {waiting && (
-            <button
-              onClick={() => void flushQueue()}
-              className="text-xs text-accent-cyan disabled:opacity-40"
-              disabled={sync.syncing || !sync.online}
-            >
-              지금 올리기
-            </button>
+        <div className="mb-3 px-1">
+          <p className="text-[11px] uppercase tracking-[0.18em] text-ink-muted">내 녹음</p>
+          {library.length > 0 && (
+            <p className="mt-0.5 text-xs text-ink-muted">
+              {library.length}개 · 총 {formatTotal(totalSec)}
+            </p>
           )}
         </div>
         {library.length === 0 ? (
@@ -428,7 +372,7 @@ function Home({ device, onOpenConnect }: { device: PairedDevice | null; onOpenCo
         ) : (
           <ul className="space-y-2">
             {library.map((q) => (
-              <LibraryRow key={q.client_ref} item={q} connected={connected} onDelete={removeRecording} />
+              <LibraryRow key={q.client_ref} item={q} onDelete={removeRecording} />
             ))}
           </ul>
         )}
@@ -442,34 +386,15 @@ function Home({ device, onOpenConnect }: { device: PairedDevice | null; onOpenCo
 /* ------------------------------------------------------------------ */
 
 export function PhoneApp() {
-  const [device, setDevice] = useState<PairedDevice | null>(null);
-  const [ready, setReady] = useState(false);
-  const [connectOpen, setConnectOpen] = useState(false);
-
   useEffect(() => {
-    setDevice(loadDevice());
-    setReady(true);
-    // A pairing link (?pair=123456) opens the connect sheet directly.
-    if (!loadDevice() && new URLSearchParams(window.location.search).has("pair")) setConnectOpen(true);
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register(`${BASE}/sw.js`).catch(() => undefined);
     }
   }, []);
 
-  const closeConnect = useCallback(() => setConnectOpen(false), []);
-
-  if (!ready) {
-    return (
-      <div className="flex min-h-[100dvh] items-center justify-center bg-obsidian">
-        <Loader2 className="h-6 w-6 animate-spin text-ink-muted" />
-      </div>
-    );
-  }
-
   return (
     <>
-      <Home device={device} onOpenConnect={() => setConnectOpen(true)} />
-      <ConnectSheet open={connectOpen} device={device} onClose={closeConnect} onChange={setDevice} />
+      <Home />
       <InstallPrompt />
     </>
   );
