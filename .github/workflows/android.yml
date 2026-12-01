@@ -99,4 +99,6 @@ jobs:
             gh release create "$TAG" --target "$GITHUB_SHA" --title "BaroNote $TAG" \
               --notes "Android 설치 파일(APK)입니다. 휴대폰에서 다운로드해 설치하세요. 처음 설치할 때는 '출처를 알 수 없는 앱 허용'이 필요합니다."
           fi
-          gh release upload "$TAG" "$APK" --clobber
+          # Also publish under a fixed name so the install page's "latest APK" link always works.
+          cp "$APK" "$RUNNER_TEMP/BaroNote.apk"
+          gh release upload "$TAG" "$APK" "$RUNNER_TEMP/BaroNote.apk" --clobber

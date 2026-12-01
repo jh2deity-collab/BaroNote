@@ -1,7 +1,7 @@
 "use client";
 
 import { motion } from "framer-motion";
-import { Check, Copy, Download, Share, Smartphone } from "lucide-react";
+import { Check, Copy, Download, ExternalLink, Share, Smartphone } from "lucide-react";
 import QRCode from "qrcode";
 import { useEffect, useState } from "react";
 import { PageHeader } from "@/components/PageHeader";
@@ -10,13 +10,30 @@ import { toast } from "@/lib/toast";
 
 const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
 
-/** Install guide: a QR code to the phone app plus the steps for Android and iPhone. */
+// Latest Android build. The release workflow uploads every APK under this fixed name.
+const APK_URL = "https://github.com/jh2deity-collab/BaroNote/releases/latest/download/BaroNote.apk";
+
+type Device = { android: boolean; ios: boolean; inKakao: boolean };
+
+/** Install guide: a direct APK download for Android, a QR code to the phone app, and the iPhone steps. */
 export default function InstallPage() {
   const [appUrl, setAppUrl] = useState("");
   const [qr, setQr] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [device, setDevice] = useState<Device>({ android: false, ios: false, inKakao: false });
+  const [chromeIntent, setChromeIntent] = useState("");
 
   useEffect(() => {
+    const ua = navigator.userAgent;
+    setDevice({
+      android: /Android/i.test(ua),
+      ios: /iPhone|iPad|iPod/i.test(ua),
+      inKakao: /KAKAOTALK/i.test(ua),
+    });
+    // Android intent that reopens this page in Chrome, leaving the KakaoTalk browser.
+    setChromeIntent(
+      `intent://${window.location.host}${window.location.pathname}#Intent;scheme=https;package=com.android.chrome;end`,
+    );
     const url = `${window.location.origin}${BASE_PATH}/mobile/`;
     setAppUrl(url);
     QRCode.toDataURL(url, { width: 240, margin: 1, color: { dark: "#09090B", light: "#FAFAFA" } })
@@ -66,6 +83,50 @@ export default function InstallPage() {
           </Card>
 
           <div className="flex flex-col gap-5">
+            <Card className="relative overflow-hidden border-emerald-400/25 p-6">
+              <div className="pointer-events-none absolute -right-16 -top-16 h-48 w-48 rounded-full bg-emerald-400/10 blur-3xl" />
+              <div className="relative flex items-center gap-3">
+                <div className="grid h-9 w-9 place-items-center rounded-xl bg-emerald-400/15 text-emerald-300 ring-1 ring-emerald-400/25">
+                  <Download className="h-4 w-4" />
+                </div>
+                <CardTitle>안드로이드 · APK 바로 설치</CardTitle>
+              </div>
+
+              {device.inKakao && device.android ? (
+                <div className="relative mt-5 space-y-4">
+                  <p className="text-sm leading-relaxed text-ink">
+                    카카오톡 안에서는 설치 파일을 받을 수 없습니다. <span className="text-accent-cyan">기본 브라우저</span>에서 열어 주세요.
+                  </p>
+                  <a
+                    href={chromeIntent}
+                    className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-emerald-300 to-cyan-400 text-sm font-semibold text-obsidian shadow-[0_14px_34px_-14px_rgba(52,211,153,0.9)] transition active:scale-[0.98]"
+                  >
+                    <ExternalLink className="h-4 w-4" /> 기본 브라우저로 열기
+                  </a>
+                </div>
+              ) : (
+                <div className="relative mt-5 space-y-4">
+                  <p className="text-sm leading-relaxed text-ink-muted">
+                    파일을 받아 열면 설치됩니다. 처음 설치할 때는 <span className="text-ink">출처를 알 수 없는 앱 허용</span>을 켜 주세요.
+                  </p>
+                  <a
+                    href={APK_URL}
+                    download
+                    className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-emerald-300 to-cyan-400 text-sm font-semibold text-obsidian shadow-[0_14px_34px_-14px_rgba(52,211,153,0.9)] transition active:scale-[0.98]"
+                  >
+                    <Download className="h-4 w-4" /> APK 다운로드
+                  </a>
+                  <p className="text-center text-[11px] text-ink-muted">최신 버전 · 릴리스 페이지에서 이전 버전도 받을 수 있습니다</p>
+                </div>
+              )}
+
+              {device.inKakao && device.ios && (
+                <p className="relative mt-4 rounded-xl border border-white/[0.08] bg-white/[0.03] p-3 text-xs leading-relaxed text-ink-muted">
+                  아이폰은 <span className="text-ink">Safari</span>에서 열어 주세요. 오른쪽 아래 <span className="text-ink">⋯</span> 메뉴의 "Safari로 열기"를 누르면 됩니다.
+                </p>
+              )}
+            </Card>
+
             <Card className="p-6">
               <div className="flex items-center gap-3">
                 <div className="grid h-9 w-9 place-items-center rounded-xl bg-emerald-400/15 text-emerald-300 ring-1 ring-emerald-400/25">
