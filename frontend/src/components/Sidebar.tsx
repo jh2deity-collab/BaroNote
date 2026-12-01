@@ -237,6 +237,18 @@ export function Sidebar({ onOpenSearch }: { onOpenSearch: () => void }) {
           );
         })()}
       </div>
+      <p className="px-5 pb-4 text-center text-[10px] tracking-wide text-ink-muted/50">© 2026 SNPE.Inc</p>
+      <ContactForm open={addOpen} onClose={() => setAddOpen(false)} onCreated={loadContacts} />
+      <ConfirmDialog
+        open={toRemove !== null}
+        title="참여자를 삭제할까요?"
+        description={toRemove ? `${toRemove.name}님의 연락처 정보가 삭제됩니다. 이미 저장된 녹음의 참여자 이름은 그대로 남습니다.` : undefined}
+        confirmLabel="삭제"
+        danger
+        busy={removing}
+        onConfirm={removeContact}
+        onClose={() => !removing && setToRemove(null)}
+      />
     </aside>
   );
 }
