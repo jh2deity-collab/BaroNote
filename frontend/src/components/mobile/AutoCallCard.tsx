@@ -12,11 +12,14 @@ export function AutoCallCard({
   enabled,
   busy,
   onToggle,
+  note,
 }: {
   native: boolean;
   enabled: boolean;
   busy: boolean;
   onToggle: (next: boolean) => void;
+  /** Last step reported by the native side: shown under the title so a failure is explained, not silent. */
+  note?: { text: string; tone: "info" | "error" } | null;
 }) {
   const subtitle = !native
     ? "Android 앱에서 사용할 수 있습니다"
@@ -38,6 +41,12 @@ export function AutoCallCard({
       <div className="min-w-0 flex-1">
         <p className="text-sm font-medium text-ink">통화 자동 녹음</p>
         <p className="mt-0.5 truncate text-[11px] text-ink-muted">{subtitle}</p>
+        {native && note && (
+          <p className={cn("mt-1 line-clamp-2 text-[11px] leading-snug", note.tone === "error" ? "text-amber-200" : "text-emerald-300/80")}>
+            {note.tone === "error" ? "⚠ " : "● "}
+            {note.text}
+          </p>
+        )}
       </div>
 
       {native ? (

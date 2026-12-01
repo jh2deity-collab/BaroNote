@@ -16,6 +16,28 @@ export interface SpeechEvent {
   final: boolean;
 }
 
+/** What the native side last did, and whether a call or a recording is using the microphone now. */
+export interface NativeStatus {
+  running: boolean;
+  permitted: boolean;
+  inCall: boolean;
+  recordingCall: boolean;
+  recordingManual: boolean;
+  lastEvent: string;
+  lastError: string;
+  lastAt: number;
+}
+
+/** Status for the diagnostic line in the phone app. Null in a browser. */
+export async function readNativeStatus(): Promise<NativeStatus | null> {
+  if (!isNativeApp()) return null;
+  try {
+    return await CallRecorder.status();
+  } catch {
+    return null;
+  }
+}
+
 interface CallRecorderPlugin {
   speechStart(): Promise<void>;
   speechStop(): Promise<void>;
@@ -30,7 +52,7 @@ interface CallRecorderPlugin {
   requestPermissions(): Promise<{ microphone: string; phone: string; notifications: string }>;
   start(): Promise<void>;
   stop(): Promise<void>;
-  status(): Promise<{ running: boolean; permitted: boolean }>;
+  status(): Promise<NativeStatus>;
   list(): Promise<{ files: NativeCallFile[] }>;
   read(options: { name: string }): Promise<{ base64: string }>;
   remove(options: { name: string }): Promise<void>;

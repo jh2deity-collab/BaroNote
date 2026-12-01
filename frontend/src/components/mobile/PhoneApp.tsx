@@ -17,6 +17,7 @@ import {
   importCallRecordings,
   isNativeApp,
   openAppSettings,
+  readNativeStatus,
   resumeAutoCall,
   startNativeRecording,
   startNativeSpeech,
@@ -87,10 +88,21 @@ function Home() {
   const lockRef = useRef<{ release(): Promise<void> } | null>(null);
   const titleRef = useRef("");
 
+  const [diag, setDiag] = useState<{ text: string; tone: "info" | "error" } | null>(null);
+
   const refreshLibrary = useCallback(
     () => phoneStore.all().then((next) => setLibrary((prev) => (signature(prev) === signature(next) ? prev : next))),
     [],
   );
+
+  // Shows the native side's last step, so a call that was not recorded says why.
+  const refreshDiag = useCallback(async () => {
+    const s = await readNativeStatus();
+    if (!s) return setDiag(null);
+    if (s.lastError) setDiag({ text: `${s.lastEvent || "최근 상태"} — ${s.lastError}`, tone: "error" });
+    else if (s.lastEvent) setDiag({ text: s.lastEvent, tone: "info" });
+    else setDiag(null);
+  }, []);
 
   useEffect(() => {
     setAutoOn(autoCallWanted());
@@ -99,7 +111,10 @@ function Home() {
     void ensureMicrophone()
       .then((r) => setMicBlocked(r === "denied"))
       .catch(() => undefined);
-    const pull = () => void importCallRecordings().catch(() => 0).then(() => refreshLibrary());
+    const pull = () => {
+      void importCallRecordings().catch(() => 0).then(() => refreshLibrary());
+      void refreshDiag();
+    };
     pull();
     const timer = window.setInterval(pull, 15000);
     const onVisible = () => {
@@ -116,7 +131,7 @@ function Home() {
       ctxRef.current?.close().catch(() => undefined);
       void lockRef.current?.release().catch(() => undefined);
     };
-  }, [refreshLibrary]);
+  }, [refreshLibrary, refreshDiag]);
 
   useEffect(() => {
     if (!recording) return;
@@ -320,6 +335,7 @@ function Home() {
         .then(() => {
           saveTranscript({ startedAt, title: savedTitle, lines });
           setSessions(loadTranscripts());
+          void refreshDiag();
           return refreshLibrary();
         })
         .catch((e) => setError(`녹음을 저장하지 못했습니다: ${errorText(e)}`));
@@ -362,6 +378,7 @@ function Home() {
       const ok = await enableAutoCall();
       setAutoOn(ok);
       if (!ok) setAutoError("마이크와 전화 상태 권한을 허용해야 자동 녹음을 켤 수 있습니다.");
+      void refreshDiag();
     } catch (e) {
       setAutoError(`자동 녹음을 켜지 못했습니다: ${errorText(e)}`);
     } finally {
@@ -482,7 +499,7 @@ function Home() {
       </div>
 
       <div id="auto-call" className="w-full scroll-mt-6">
-        <AutoCallCard native={native} enabled={autoOn} busy={autoBusy} onToggle={toggleAuto} />
+        <AutoCallCard native={native} enabled={autoOn} busy={autoBusy} onToggle={toggleAuto} note={diag} />
       </div>
       {autoError && <p className="rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-center text-xs text-red-200">{autoError}</p>}
 

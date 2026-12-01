@@ -25,9 +25,9 @@ import java.io.File;
 /**
  * Keeps the app listening for phone calls while auto-recording is on.
  *
- * It runs as a foreground service (with a visible notification) so Android does not stop it. When a call is
- * answered (OFFHOOK) it records the microphone; when the call ends (IDLE) it saves the file as
- * calls/call-<startMs>-<durationMs>.m4a in the app's private storage. The web layer imports those files.
+ * When a call is answered (OFFHOOK) it records the microphone; when the call ends (IDLE) it saves the file as
+ * calls/call-<startMs>-<durationMs>.m4a. Every step is written to a small status log so the app can show why a
+ * recording did not happen (for example, the device refusing the microphone during a call).
  */
 public class CallRecordingService extends Service {
     static final String ACTION_START = "com.snpe.baronote.callrec.START";
@@ -35,7 +35,14 @@ public class CallRecordingService extends Service {
 
     private static final String CHANNEL_ID = "auto-call";
     private static final int NOTIFICATION_ID = 4107;
+    /** Microphone sources to try, in order. Some devices refuse one source during a call and accept another. */
+    private static final int[] SOURCES = {MediaRecorder.AudioSource.VOICE_COMMUNICATION, MediaRecorder.AudioSource.MIC};
+
     private static volatile boolean running = false;
+    private static volatile boolean recordingCall = false;
+    private static volatile String lastEvent = "";
+    private static volatile String lastError = "";
+    private static volatile long lastAt = 0;
 
     private MediaRecorder recorder;
     private File currentFile;
@@ -46,11 +53,38 @@ public class CallRecordingService extends Service {
         return running;
     }
 
+    static boolean isRecordingCall() {
+        return recordingCall;
+    }
+
+    static String lastEvent() {
+        return lastEvent;
+    }
+
+    static String lastError() {
+        return lastError;
+    }
+
+    static long lastAt() {
+        return lastAt;
+    }
+
+    /** Records one step in the status log shown to the user. */
+    static void log(String event, String error) {
+        lastEvent = event;
+        lastError = error == null ? "" : error;
+        lastAt = System.currentTimeMillis();
+    }
+
     static File callsDir(Context context) {
         File dir = new File(context.getFilesDir(), "calls");
         //noinspection ResultOfMethodCallIgnored
         dir.mkdirs();
         return dir;
+    }
+
+    static String sourceName(int source) {
+        return source == MediaRecorder.AudioSource.VOICE_COMMUNICATION ? "통화 음성" : "마이크";
     }
 
     private final BroadcastReceiver phoneStateReceiver = new BroadcastReceiver() {
@@ -84,6 +118,7 @@ public class CallRecordingService extends Service {
             // PHONE_STATE is a system broadcast, so the receiver must be registered as exported.
             ContextCompat.registerReceiver(this, phoneStateReceiver, filter, ContextCompat.RECEIVER_EXPORTED);
             receiverRegistered = true;
+            log("통화 감지 시작", null);
         }
         return START_STICKY;
     }
@@ -105,56 +140,78 @@ public class CallRecordingService extends Service {
         }
         releaseRecorder();
         running = false;
+        log("통화 감지 종료", null);
         super.onDestroy();
     }
 
     private synchronized void beginRecording() {
-        if (recorder != null) return;
+        // A recorder left over from an earlier call would keep the microphone busy. Release it first.
+        if (recorder != null) {
+            releaseRecorder();
+            log("이전 녹음 정리", null);
+        }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            log("통화 녹음 시작 실패", "마이크 권한이 없습니다.");
             return;
         }
         startedAt = System.currentTimeMillis();
-        currentFile = new File(callsDir(this), "pending-" + startedAt + ".tmp");
-        MediaRecorder r = new MediaRecorder();
-        try {
-            r.setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION);
-            r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
-            r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
-            r.setAudioSamplingRate(44100);
-            r.setAudioEncodingBitRate(64000);
-            r.setOutputFile(currentFile.getAbsolutePath());
-            r.prepare();
-            r.start();
-            recorder = r;
-            updateNotification("통화 녹음 중", "이 통화를 자동으로 녹음하고 있습니다.");
-        } catch (Exception e) {
-            // Some devices refuse the microphone during a call. Drop this attempt and keep listening.
-            r.release();
-            //noinspection ResultOfMethodCallIgnored
-            currentFile.delete();
-            currentFile = null;
+        String error = "";
+        for (int source : SOURCES) {
+            File file = new File(callsDir(this), "pending-" + startedAt + ".tmp");
+            MediaRecorder r = new MediaRecorder();
+            try {
+                r.setAudioSource(source);
+                r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+                r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+                r.setAudioSamplingRate(44100);
+                r.setAudioEncodingBitRate(64000);
+                r.setOutputFile(file.getAbsolutePath());
+                r.prepare();
+                r.start();
+                recorder = r;
+                currentFile = file;
+                recordingCall = true;
+                log("통화 녹음 중 (" + sourceName(source) + ")", null);
+                updateNotification("통화 녹음 중", "이 통화를 자동으로 녹음하고 있습니다.");
+                return;
+            } catch (Exception e) {
+                error = sourceName(source) + " 사용 불가: " + e.getClass().getSimpleName();
+                r.release();
+                //noinspection ResultOfMethodCallIgnored
+                file.delete();
+            }
         }
+        // Both microphone sources refused: the device does not allow recording during this call.
+        log("통화 녹음 시작 실패", error);
     }
 
     private synchronized void endRecording() {
+        recordingCall = false;
         if (recorder == null) return;
         long durationMs = System.currentTimeMillis() - startedAt;
-        boolean ok = true;
+        String problem = null;
         try {
             recorder.stop();
         } catch (RuntimeException tooShort) {
-            ok = false; // stop() throws when nothing usable was captured
+            problem = "녹음 정지 실패(통화가 너무 짧았을 수 있습니다)";
         }
         releaseRecorder();
-        if (ok && currentFile != null && currentFile.length() > 0) {
+        if (problem == null && currentFile != null && currentFile.length() > 1024) {
             File done = new File(callsDir(this), "call-" + startedAt + "-" + durationMs + ".m4a");
-            if (!currentFile.renameTo(done)) {
+            if (currentFile.renameTo(done)) {
+                log("통화 녹음 저장됨", null);
+            } else {
+                //noinspection ResultOfMethodCallIgnored
+                currentFile.delete();
+                log("통화 녹음 저장 실패", "파일 이름을 바꾸지 못했습니다.");
+            }
+        } else {
+            if (currentFile != null) {
                 //noinspection ResultOfMethodCallIgnored
                 currentFile.delete();
             }
-        } else if (currentFile != null) {
-            //noinspection ResultOfMethodCallIgnored
-            currentFile.delete();
+            // Usually the device recorded silence: it does not pass the call's audio to apps.
+            log("통화 녹음이 비어 저장되지 않음", problem != null ? problem : "통화 중 마이크 음성이 전달되지 않았습니다. 스피커폰을 켜 보세요.");
         }
         currentFile = null;
         updateNotification("통화 자동 녹음 대기 중", "전화를 받으면 자동으로 녹음합니다.");
@@ -168,6 +225,7 @@ public class CallRecordingService extends Service {
             // already released
         }
         recorder = null;
+        recordingCall = false;
     }
 
     private void shutdown() {
@@ -181,6 +239,7 @@ public class CallRecordingService extends Service {
             receiverRegistered = false;
         }
         running = false;
+        log("통화 감지 중지", null);
         stopForeground(true);
         stopSelf();
     }
