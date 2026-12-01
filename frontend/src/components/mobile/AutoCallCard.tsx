@@ -22,45 +22,81 @@ export function AutoCallCard({
     ? "Android 앱에서 사용할 수 있습니다"
     : enabled
       ? "전화를 받으면 자동으로 녹음합니다"
-      : "꺼짐 · 켜면 통화를 자동으로 녹음합니다";
+      : "전화를 받아도 녹음하지 않습니다";
 
   return (
-    <section className="flex w-full items-center gap-4 rounded-3xl border border-white/[0.07] bg-surface/70 p-4 backdrop-blur-sm">
+    <section className="flex w-full items-center gap-4 overflow-hidden rounded-3xl border border-white/[0.07] bg-surface/70 p-4 backdrop-blur-sm">
       <div
         className={cn(
-          "grid h-11 w-11 shrink-0 place-items-center rounded-2xl transition-colors",
-          enabled ? "bg-gradient-to-br from-emerald-300 to-cyan-400 text-obsidian" : "bg-white/[0.06] text-ink-muted",
+          "grid h-11 w-11 shrink-0 place-items-center rounded-2xl transition-colors duration-300",
+          enabled ? "bg-gradient-to-br from-emerald-300 to-cyan-400 text-obsidian shadow-[0_10px_30px_-10px_rgba(52,211,153,0.8)]" : "bg-white/[0.06] text-ink-muted",
         )}
       >
         <Phone className="h-5 w-5" />
       </div>
+
       <div className="min-w-0 flex-1">
         <p className="text-sm font-medium text-ink">통화 자동 녹음</p>
         <p className="mt-0.5 truncate text-[11px] text-ink-muted">{subtitle}</p>
       </div>
+
       {native ? (
-        <button
-          role="switch"
-          aria-checked={enabled}
-          aria-label="통화 자동 녹음"
-          disabled={busy}
-          onClick={() => onToggle(!enabled)}
-          className={cn(
-            "relative h-7 w-12 shrink-0 rounded-full transition-colors disabled:opacity-50",
-            enabled ? "bg-emerald-400" : "bg-white/15",
-          )}
+        <div
+          role="radiogroup"
+          aria-label="통화 자동 녹음 설정"
+          className="relative grid w-[144px] shrink-0 grid-cols-2 rounded-full border border-white/[0.08] bg-obsidian/80 p-1"
         >
-          <span
-            className={cn(
-              "absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-transform",
-              enabled ? "translate-x-[22px]" : "translate-x-0.5",
-            )}
-          />
-        </button>
+          <SegmentOption label="꺼짐" active={!enabled} disabled={busy} onSelect={() => onToggle(false)} />
+          <SegmentOption label="켜짐" active={enabled} disabled={busy} live onSelect={() => onToggle(true)} />
+        </div>
       ) : (
         <Smartphone className="h-5 w-5 shrink-0 text-ink-muted/60" />
       )}
     </section>
+  );
+}
+
+function SegmentOption({
+  label,
+  active,
+  live = false,
+  disabled,
+  onSelect,
+}: {
+  label: string;
+  active: boolean;
+  live?: boolean;
+  disabled: boolean;
+  onSelect: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={active}
+      disabled={disabled}
+      onClick={onSelect}
+      className={cn(
+        "relative h-9 rounded-full text-xs font-medium transition-colors duration-300 disabled:cursor-default",
+        active ? (live ? "text-obsidian" : "text-ink") : "text-ink-muted hover:text-ink",
+      )}
+    >
+      {active && (
+        <motion.span
+          layoutId="auto-call-thumb"
+          aria-hidden
+          className={cn(
+            "absolute inset-0 rounded-full",
+            live ? "bg-gradient-to-r from-emerald-300 to-cyan-400 shadow-[0_6px_18px_-6px_rgba(52,211,153,0.9)]" : "bg-white/[0.10]",
+          )}
+          transition={{ type: "spring", stiffness: 480, damping: 38 }}
+        />
+      )}
+      <span className="relative flex items-center justify-center gap-1.5">
+        {active && live && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-obsidian" />}
+        {label}
+      </span>
+    </button>
   );
 }
 

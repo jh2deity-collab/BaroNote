@@ -7,6 +7,7 @@ import { Waveform } from "@/components/Waveform";
 import { AutoCallCard, CallConsentDialog } from "@/components/mobile/AutoCallCard";
 import { InstallPrompt } from "@/components/mobile/InstallPrompt";
 import { LibraryRow } from "@/components/mobile/LibraryRow";
+import { MainMenu, type MenuTarget } from "@/components/mobile/MainMenu";
 import {
   autoCallWanted,
   disableAutoCall,
@@ -56,6 +57,7 @@ function Home() {
   const [autoBusy, setAutoBusy] = useState(false);
   const [autoError, setAutoError] = useState<string | null>(null);
   const [consentOpen, setConsentOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
 
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
@@ -283,16 +285,41 @@ function Home() {
 
   const totalSec = library.reduce((sum, q) => sum + q.duration_sec, 0);
 
+  const navigate = (target: MenuTarget) => {
+    setMenuOpen(false);
+    // Let the menu finish closing before scrolling.
+    window.setTimeout(() => {
+      if (target === "record") {
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        return;
+      }
+      document.getElementById(target)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 220);
+  };
+
   return (
     <div className="mx-auto flex min-h-[100dvh] w-full max-w-md flex-col gap-5 bg-obsidian bg-[radial-gradient(110%_55%_at_50%_-10%,rgba(139,92,246,0.30),transparent_60%),radial-gradient(80%_50%_at_100%_100%,rgba(56,189,248,0.18),transparent_60%)] px-5 pb-8 pt-[max(1.25rem,env(safe-area-inset-top))] text-ink">
       <header className="flex items-center gap-3">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={`${BASE}/brand.svg`} alt="" className="h-9 w-9 rounded-xl shadow-lg shadow-indigo-500/30" />
+        <button
+          onClick={() => setMenuOpen(true)}
+          aria-label="메인 메뉴 열기"
+          className="group relative shrink-0 rounded-xl transition active:scale-95"
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={`${BASE}/brand.svg`} alt="" className="h-9 w-9 rounded-xl shadow-lg shadow-indigo-500/30" />
+          <span className="absolute -bottom-0.5 -right-0.5 grid h-3.5 w-3.5 place-items-center rounded-full bg-obsidian ring-1 ring-white/15">
+            <span className="flex flex-col gap-[2px]">
+              <span className="block h-[1.5px] w-2 rounded bg-ink-muted" />
+              <span className="block h-[1.5px] w-2 rounded bg-ink-muted" />
+            </span>
+          </span>
+        </button>
         <div className="min-w-0">
           <p className="text-[15px] font-semibold tracking-tight">BaroNote</p>
           <p className="text-[11px] text-ink-muted">휴대폰 녹음</p>
         </div>
       </header>
+      <MainMenu open={menuOpen} onClose={() => setMenuOpen(false)} onNavigate={navigate} />
 
       <div className="flex flex-col items-center gap-1 pt-4 text-center">
         <p className="font-mono text-6xl font-light tabular-nums tracking-tight">{formatClock(elapsed)}</p>
@@ -334,7 +361,9 @@ function Home() {
         </div>
       </div>
 
-      <AutoCallCard native={native} enabled={autoOn} busy={autoBusy} onToggle={toggleAuto} />
+      <div id="auto-call" className="w-full scroll-mt-6">
+        <AutoCallCard native={native} enabled={autoOn} busy={autoBusy} onToggle={toggleAuto} />
+      </div>
       {autoError && <p className="rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-center text-xs text-red-200">{autoError}</p>}
 
       {error && <p className="rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-center text-xs text-red-200">{error}</p>}
@@ -355,7 +384,7 @@ function Home() {
         </section>
       )}
 
-      <section className="w-full">
+      <section id="library" className="w-full scroll-mt-6">
         <div className="mb-3 px-1">
           <p className="text-[11px] uppercase tracking-[0.18em] text-ink-muted">내 녹음</p>
           {library.length > 0 && (
