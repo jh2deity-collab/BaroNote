@@ -225,8 +225,15 @@ function Home() {
       runningRef.current = false;
       micRef.current?.getTracks().forEach((t) => t.stop());
       const denied = e instanceof DOMException && (e.name === "NotAllowedError" || e.name === "SecurityError");
-      if (denied) setMicBlocked(true);
-      setError(denied ? "마이크 권한이 꺼져 있습니다. 허용하면 바로 녹음을 시작할 수 있습니다." : `녹음을 시작할 수 없습니다: ${errorText(e)}`);
+      if (denied && native) {
+        // The app itself has the permission, but the screen could not open the microphone.
+        setError("앱은 마이크를 사용할 수 있지만 화면에서 마이크를 열지 못했습니다. 앱을 완전히 닫았다가 다시 열어 주세요.");
+      } else if (denied) {
+        setMicBlocked(true);
+        setError("마이크 권한이 꺼져 있습니다. 허용하면 바로 녹음을 시작할 수 있습니다.");
+      } else {
+        setError(`녹음을 시작할 수 없습니다: ${errorText(e)}`);
+      }
     }
   };
 
