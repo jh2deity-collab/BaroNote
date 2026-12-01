@@ -11,7 +11,18 @@ interface NativeCallFile {
   duration_ms: number;
 }
 
+export interface SpeechEvent {
+  text: string;
+  final: boolean;
+}
+
 interface CallRecorderPlugin {
+  speechStart(): Promise<void>;
+  speechStop(): Promise<void>;
+  addListener(
+    eventName: "speechResult",
+    listener: (event: SpeechEvent) => void,
+  ): Promise<{ remove: () => Promise<void> }>;
   recordStart(): Promise<{ started_ms: number }>;
   recordStop(): Promise<{ name: string }>;
   requestMicrophone(): Promise<{ granted: boolean }>;
@@ -93,6 +104,24 @@ export async function startNativeRecording(title: string): Promise<number> {
   const { started_ms } = await CallRecorder.recordStart();
   if (title) saveTitle(started_ms, title);
   return started_ms;
+}
+
+/**
+ * Live transcription with the native speech recognizer (Android app). Partial results arrive while speaking;
+ * final results when a phrase ends. Returns a function that stops it.
+ */
+export async function startNativeSpeech(onEvent: (event: SpeechEvent) => void): Promise<() => Promise<void>> {
+  const handle = await CallRecorder.addListener("speechResult", onEvent);
+  try {
+    await CallRecorder.speechStart();
+  } catch (e) {
+    await handle.remove();
+    throw e;
+  }
+  return async () => {
+    await handle.remove();
+    await CallRecorder.speechStop().catch(() => undefined);
+  };
 }
 
 export async function stopNativeRecording(): Promise<void> {

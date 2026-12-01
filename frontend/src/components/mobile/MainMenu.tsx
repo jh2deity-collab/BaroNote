@@ -1,12 +1,13 @@
 "use client";
 
 import { AnimatePresence, motion } from "framer-motion";
-import { AudioLines, Mic, Phone, X } from "lucide-react";
+import { AudioLines, Mic, MessageSquareText, Phone, X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { useEffect } from "react";
 
 const ITEMS = [
   { key: "record", title: "녹음", hint: "새 녹음 시작", Icon: Mic, tone: "from-sky-400 to-indigo-400" },
+  { key: "transcript", title: "녹취", hint: "실시간 받아 적기와 지난 기록", Icon: MessageSquareText, tone: "from-amber-300 to-rose-400" },
   { key: "library", title: "내 녹음", hint: "저장된 녹음 보기와 재생", Icon: AudioLines, tone: "from-fuchsia-400 to-indigo-400" },
   { key: "auto-call", title: "통화 자동 녹음", hint: "켜기와 끄기 설정", Icon: Phone, tone: "from-emerald-300 to-cyan-400" },
 ] as const;

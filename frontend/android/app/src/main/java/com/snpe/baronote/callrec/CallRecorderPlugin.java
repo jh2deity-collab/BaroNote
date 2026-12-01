@@ -4,6 +4,12 @@ import android.Manifest;
 import android.content.Intent;
 import android.media.MediaRecorder;
 import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
 import android.os.Build;
 import android.provider.Settings;
 import android.util.Base64;
@@ -25,6 +31,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayList;
 import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -178,6 +185,106 @@ public class CallRecorderPlugin extends Plugin {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         getContext().startActivity(intent);
         call.resolve();
+    }
+
+    // ---- Live transcription (Android SpeechRecognizer, Korean). Results arrive as "speechResult" events.
+    private SpeechRecognizer recognizer;
+    private Intent recognizerIntent;
+    private boolean listening = false;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+
+    private final RecognitionListener recognitionListener = new RecognitionListener() {
+        @Override
+        public void onPartialResults(Bundle partial) {
+            emitSpeech(firstResult(partial), false);
+        }
+
+        @Override
+        public void onResults(Bundle results) {
+            emitSpeech(firstResult(results), true);
+            restartSoon(0);
+        }
+
+        @Override
+        public void onError(int error) {
+            if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                listening = false;
+                return;
+            }
+            // Silence and timeouts are normal in a long recording: keep listening.
+            restartSoon(error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ? 1500 : 300);
+        }
+
+        @Override public void onReadyForSpeech(Bundle params) {}
+        @Override public void onBeginningOfSpeech() {}
+        @Override public void onRmsChanged(float rmsdB) {}
+        @Override public void onBufferReceived(byte[] buffer) {}
+        @Override public void onEndOfSpeech() {}
+        @Override public void onEvent(int eventType, Bundle params) {}
+    };
+
+    @PluginMethod
+    public void speechStart(PluginCall call) {
+        if (!state("microphone").equals("granted")) {
+            call.reject("마이크 권한이 꺼져 있습니다.");
+            return;
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(getContext())) {
+            call.reject("이 기기에서는 실시간 받아 적기를 지원하지 않습니다.");
+            return;
+        }
+        listening = true;
+        getActivity().runOnUiThread(() -> {
+            if (recognizer == null) {
+                recognizer = SpeechRecognizer.createSpeechRecognizer(getContext());
+                recognizer.setRecognitionListener(recognitionListener);
+                recognizerIntent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                        .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                        .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ko-KR")
+                        .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                        .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getContext().getPackageName());
+            }
+            listenAgain();
+        });
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void speechStop(PluginCall call) {
+        listening = false;
+        getActivity().runOnUiThread(() -> {
+            handler.removeCallbacksAndMessages(null);
+            if (recognizer != null) {
+                recognizer.stopListening();
+                recognizer.destroy();
+                recognizer = null;
+            }
+        });
+        call.resolve();
+    }
+
+    private void listenAgain() {
+        if (listening && recognizer != null) recognizer.startListening(recognizerIntent);
+    }
+
+    private void restartSoon(long delayMs) {
+        handler.postDelayed(() -> {
+            if (listening) listenAgain();
+        }, delayMs);
+    }
+
+    private static String firstResult(Bundle bundle) {
+        if (bundle == null) return null;
+        ArrayList<String> list = bundle.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+        return list == null || list.isEmpty() ? null : list.get(0);
+    }
+
+    private void emitSpeech(String text, boolean isFinal) {
+        if (text == null || text.trim().isEmpty()) return;
+        JSObject data = new JSObject();
+        data.put("text", text.trim());
+        data.put("final", isFinal);
+        notifyListeners("speechResult", data);
     }
 
     @PluginMethod

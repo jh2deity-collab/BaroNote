@@ -1,28 +1,32 @@
 "use client";
 
 import { motion } from "framer-motion";
-import { Mic, Square } from "lucide-react";
+import { MessageSquareText, Mic, Square } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Waveform } from "@/components/Waveform";
 import { AutoCallCard, CallConsentDialog } from "@/components/mobile/AutoCallCard";
 import { InstallPrompt } from "@/components/mobile/InstallPrompt";
 import { LibraryRow } from "@/components/mobile/LibraryRow";
 import { MainMenu, type MenuTarget } from "@/components/mobile/MainMenu";
+import { TranscriptScreen } from "@/components/mobile/TranscriptScreen";
 import {
   autoCallWanted,
   disableAutoCall,
-  ensureMicrophone,
   enableAutoCall,
+  ensureMicrophone,
   importCallRecordings,
   isNativeApp,
   openAppSettings,
   resumeAutoCall,
   startNativeRecording,
+  startNativeSpeech,
   stopNativeRecording,
+  type SpeechEvent,
 } from "@/lib/call-recorder";
 import { formatRecorded, formatTotal, signature, uuid } from "@/lib/phone-format";
 import { phoneStore, type PendingRecording } from "@/lib/phone-store";
 import { getRecognitionCtor, recognitionErrorMessage, type RecognitionEvent, type SpeechRecognitionLike } from "@/lib/speech";
+import { loadTranscripts, saveTranscript, type TranscriptLine, type TranscriptSession } from "@/lib/transcript-store";
 import { cn, formatClock } from "@/lib/utils";
 
 const BASE = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
@@ -33,6 +37,7 @@ function pickMime(): string | undefined {
 }
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const defaultTitle = (startedMs: number) => `이동 녹음 ${formatRecorded(new Date(startedMs).toISOString())}`;
 
 interface Phrase {
   id: number;
@@ -40,6 +45,8 @@ interface Phrase {
   start: number;
   end: number;
 }
+
+const toLines = (phrases: Phrase[]): TranscriptLine[] => phrases.map((p) => ({ text: p.text, at: p.start }));
 
 /* ------------------------------------------------------------------ */
 /* Home: recording, automatic call recording and the local library    */
@@ -55,20 +62,24 @@ function Home() {
   const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
   const [library, setLibrary] = useState<PendingRecording[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [micBlocked, setMicBlocked] = useState(false);
-  const [liveText, setLiveText] = useState<boolean | null>(null);
 
   const [autoOn, setAutoOn] = useState(false);
   const [autoBusy, setAutoBusy] = useState(false);
   const [autoError, setAutoError] = useState<string | null>(null);
   const [consentOpen, setConsentOpen] = useState(false);
+
   const [menuOpen, setMenuOpen] = useState(false);
+  const [transcriptOpen, setTranscriptOpen] = useState(false);
+  const [sessions, setSessions] = useState<TranscriptSession[]>([]);
 
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const micRef = useRef<MediaStream | null>(null);
   const ctxRef = useRef<AudioContext | null>(null);
   const recogRef = useRef<SpeechRecognitionLike | null>(null);
+  const stopSpeechRef = useRef<(() => Promise<void>) | null>(null);
   const runningRef = useRef(false);
   const startedAtRef = useRef(0);
   const phrasesRef = useRef<Phrase[]>([]);
@@ -82,7 +93,6 @@ function Home() {
   );
 
   useEffect(() => {
-    setLiveText(getRecognitionCtor() !== null);
     setAutoOn(autoCallWanted());
     void resumeAutoCall().catch(() => undefined);
     // Ask for the microphone as soon as the app opens, so the first tap on record just works.
@@ -101,6 +111,7 @@ function Home() {
       document.removeEventListener("visibilitychange", onVisible);
       runningRef.current = false;
       recogRef.current?.abort();
+      void stopSpeechRef.current?.();
       micRef.current?.getTracks().forEach((t) => t.stop());
       ctxRef.current?.close().catch(() => undefined);
       void lockRef.current?.release().catch(() => undefined);
@@ -131,7 +142,18 @@ function Home() {
     return () => document.removeEventListener("visibilitychange", onVisible);
   }, []);
 
-  const startRecognition = () => {
+  /* ---- live transcription ------------------------------------------ */
+  const pushFinal = (text: string) => {
+    const end = (Date.now() - startedAtRef.current) / 1000;
+    const start = phrasesRef.current.at(-1)?.end ?? 0;
+    const phrase = { id: ++phraseSeq.current, text, start, end };
+    phrasesRef.current = [...phrasesRef.current, phrase];
+    setPhrases(phrasesRef.current);
+    setInterim("");
+  };
+
+  // Browser: the Web Speech API, where the browser provides it.
+  const startWebRecognition = () => {
     const Ctor = getRecognitionCtor();
     if (!Ctor) return;
     const rec = new Ctor();
@@ -144,21 +166,14 @@ function Home() {
         const r = e.results[i];
         const text = (r[0]?.transcript ?? "").trim();
         if (!text) continue;
-        if (r.isFinal) {
-          const end = (Date.now() - startedAtRef.current) / 1000;
-          const start = phrasesRef.current.at(-1)?.end ?? 0;
-          const phrase = { id: ++phraseSeq.current, text, start, end };
-          phrasesRef.current = [...phrasesRef.current, phrase];
-          setPhrases(phrasesRef.current);
-        } else {
-          pending += text;
-        }
+        if (r.isFinal) pushFinal(text);
+        else pending += text;
       }
       setInterim(pending);
     };
     rec.onerror = (e) => {
       const message = recognitionErrorMessage(e.error);
-      if (message) setError(message);
+      if (message) setNotice(message);
     };
     rec.onend = () => {
       if (runningRef.current) {
@@ -177,7 +192,33 @@ function Home() {
     }
   };
 
-  // Android app: record with the native recorder (no dependency on the WebView's MediaRecorder).
+  // Android app: the native speech recognizer.
+  const startNativeTranscript = async () => {
+    try {
+      stopSpeechRef.current = await startNativeSpeech((e: SpeechEvent) => {
+        if (e.final) pushFinal(e.text);
+        else setInterim(e.text);
+      });
+    } catch (e) {
+      setNotice(`실시간 받아 적기를 시작하지 못했습니다. 녹음은 계속됩니다. (${errorText(e)})`);
+    }
+  };
+
+  const beginSession = () => {
+    titleRef.current = title.trim();
+    phrasesRef.current = [];
+    phraseSeq.current = 0;
+    setPhrases([]);
+    setInterim("");
+    setElapsed(0);
+    setNotice(null);
+    setError(null);
+    runningRef.current = true;
+    setRecording(true);
+  };
+
+  /* ---- recording ---------------------------------------------------- */
+  // Android app: native recorder, so recording does not depend on the WebView.
   const startNative = async () => {
     if ((await ensureMicrophone()) === "denied") {
       setMicBlocked(true);
@@ -186,9 +227,8 @@ function Home() {
     try {
       const startedMs = await startNativeRecording(title.trim());
       startedAtRef.current = startedMs;
-      runningRef.current = true;
-      setElapsed(0);
-      setRecording(true);
+      beginSession();
+      void startNativeTranscript();
     } catch (e) {
       setError(`녹음을 시작할 수 없습니다: ${errorText(e)}`);
     }
@@ -209,13 +249,6 @@ function Home() {
     ctxRef.current = ctx;
     void ctx.resume().catch(() => undefined);
     try {
-      // In the Android app this shows the system permission prompt; recording continues right after "허용".
-      if ((await ensureMicrophone()) === "denied") {
-        setMicBlocked(true);
-        void ctx.close().catch(() => undefined);
-        ctxRef.current = null;
-        return setError("마이크 권한이 꺼져 있습니다. 허용하면 바로 녹음을 시작할 수 있습니다.");
-      }
       const mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
       micRef.current = mic;
       const node = ctx.createAnalyser();
@@ -233,25 +266,15 @@ function Home() {
       recorderRef.current = rec;
       rec.start(1000);
 
-      titleRef.current = title.trim();
-      phrasesRef.current = [];
-      phraseSeq.current = 0;
-      setPhrases([]);
-      setInterim("");
-      setElapsed(0);
       startedAtRef.current = Date.now();
-      runningRef.current = true;
-      setRecording(true);
-      if (liveText) startRecognition();
+      beginSession();
+      startWebRecognition();
       void keepAwake();
     } catch (e) {
       runningRef.current = false;
       micRef.current?.getTracks().forEach((t) => t.stop());
       const denied = e instanceof DOMException && (e.name === "NotAllowedError" || e.name === "SecurityError");
-      if (denied && native) {
-        // The app itself has the permission, but the screen could not open the microphone.
-        setError("앱은 마이크를 사용할 수 있지만 화면에서 마이크를 열지 못했습니다. 앱을 완전히 닫았다가 다시 열어 주세요.");
-      } else if (denied) {
+      if (denied) {
         setMicBlocked(true);
         setError("마이크 권한이 꺼져 있습니다. 허용하면 바로 녹음을 시작할 수 있습니다.");
       } else {
@@ -267,7 +290,7 @@ function Home() {
     const started = new Date(startedAtRef.current);
     const item: PendingRecording = {
       client_ref: uuid(),
-      title: titleRef.current || `이동 녹음 ${formatRecorded(started.toISOString())}`,
+      title: titleRef.current || defaultTitle(startedAtRef.current),
       recorded_at: started.toISOString(),
       duration_sec: Math.round(((Date.now() - startedAtRef.current) / 1000) * 10) / 10,
       filename: `recording${ext}`,
@@ -275,6 +298,7 @@ function Home() {
     };
     try {
       await phoneStore.put(item);
+      saveTranscript({ startedAt: startedAtRef.current, title: item.title, lines: toLines(phrasesRef.current) });
       await refreshLibrary();
     } catch (e) {
       setError(`이 기기에 저장하지 못했습니다: ${errorText(e)}`);
@@ -284,13 +308,23 @@ function Home() {
   const stop = () => {
     runningRef.current = false;
     setRecording(false);
+    setInterim("");
+    setElapsed(0);
     if (native) {
+      const startedAt = startedAtRef.current;
+      const lines = toLines(phrasesRef.current);
+      const savedTitle = titleRef.current || defaultTitle(startedAt);
+      void stopSpeechRef.current?.();
+      stopSpeechRef.current = null;
       stopNativeRecording()
-        .then(refreshLibrary)
+        .then(() => {
+          saveTranscript({ startedAt, title: savedTitle, lines });
+          setSessions(loadTranscripts());
+          return refreshLibrary();
+        })
         .catch((e) => setError(`녹음을 저장하지 못했습니다: ${errorText(e)}`));
       return;
     }
-    setInterim("");
     recogRef.current?.stop();
     recorderRef.current?.stop();
     micRef.current?.getTracks().forEach((t) => t.stop());
@@ -308,6 +342,7 @@ function Home() {
     await refreshLibrary();
   };
 
+  /* ---- auto call recording ------------------------------------------ */
   const toggleAuto = async (next: boolean) => {
     setAutoError(null);
     if (!next) {
@@ -334,10 +369,14 @@ function Home() {
     }
   };
 
-  const totalSec = library.reduce((sum, q) => sum + q.duration_sec, 0);
-
+  /* ---- menu ---------------------------------------------------------- */
   const navigate = (target: MenuTarget) => {
     setMenuOpen(false);
+    if (target === "transcript") {
+      setSessions(loadTranscripts());
+      window.setTimeout(() => setTranscriptOpen(true), 220);
+      return;
+    }
     // Let the menu finish closing before scrolling.
     window.setTimeout(() => {
       if (target === "record") {
@@ -347,6 +386,13 @@ function Home() {
       document.getElementById(target)?.scrollIntoView({ behavior: "smooth", block: "start" });
     }, 220);
   };
+
+  const openTranscript = () => {
+    setSessions(loadTranscripts());
+    setTranscriptOpen(true);
+  };
+
+  const totalSec = library.reduce((sum, q) => sum + q.duration_sec, 0);
 
   return (
     <div className="mx-auto flex min-h-[100dvh] w-full max-w-md flex-col gap-5 bg-obsidian bg-[radial-gradient(110%_55%_at_50%_-10%,rgba(139,92,246,0.30),transparent_60%),radial-gradient(80%_50%_at_100%_100%,rgba(56,189,248,0.18),transparent_60%)] px-5 pb-8 pt-[max(1.25rem,env(safe-area-inset-top))] text-ink">
@@ -365,21 +411,28 @@ function Home() {
             </span>
           </span>
         </button>
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           <p className="text-[15px] font-semibold tracking-tight">BaroNote</p>
           <p className="text-[11px] text-ink-muted">휴대폰 녹음</p>
         </div>
+        <button
+          onClick={openTranscript}
+          aria-label="녹취 열기"
+          className="flex h-9 items-center gap-1.5 rounded-full border border-line bg-surface/80 px-3 text-xs text-ink-muted transition hover:text-ink active:scale-95"
+        >
+          <MessageSquareText className="h-3.5 w-3.5" /> 녹취
+        </button>
       </header>
-      <MainMenu open={menuOpen} onClose={() => setMenuOpen(false)} onNavigate={navigate} />
 
-      <div className="flex flex-col items-center gap-1 pt-4 text-center">
+      {/* Timer and record button share the width and rhythm of the auto call card below. */}
+      <div className="flex w-full flex-col items-center gap-1 pt-2 text-center">
         <p className="font-mono text-6xl font-light tabular-nums tracking-tight">{formatClock(elapsed)}</p>
         <p className="text-xs text-ink-muted">{recording ? "녹음 중 · 화면을 켜 두세요" : "버튼을 눌러 녹음을 시작하세요"}</p>
       </div>
 
       <Waveform analyser={analyser} className="h-16 w-full" />
 
-      <div className="relative flex flex-col items-center gap-6">
+      <div className="flex w-full flex-col gap-3">
         {!recording && (
           <input
             value={title}
@@ -388,28 +441,44 @@ function Home() {
             className="h-11 w-full rounded-2xl border border-line bg-surface/80 px-4 text-center text-sm text-ink placeholder:text-ink-muted/50 focus:border-accent-cyan/60 focus:outline-none"
           />
         )}
-        <div className="relative pt-2">
+        <motion.button
+          whileTap={{ scale: 0.98 }}
+          onClick={recording ? stop : start}
+          aria-label={recording ? "녹음 종료" : "녹음 시작"}
+          className={cn(
+            "relative flex h-[76px] w-full items-center gap-4 overflow-hidden rounded-3xl p-4 text-left transition-colors duration-300",
+            recording
+              ? "bg-gradient-to-r from-rose-500 to-red-600 shadow-[0_20px_50px_-16px_rgba(244,63,94,0.7)]"
+              : "bg-gradient-to-r from-sky-400 via-indigo-400 to-fuchsia-500 shadow-[0_20px_50px_-16px_rgba(129,140,248,0.8)]",
+          )}
+        >
           {recording && (
             <motion.span
-              className="absolute inset-0 rounded-full bg-red-500/30"
-              animate={{ scale: [1, 1.35], opacity: [0.6, 0] }}
+              className="absolute inset-0 rounded-3xl bg-white/10"
+              animate={{ opacity: [0.2, 0] }}
               transition={{ duration: 1.6, repeat: Infinity, ease: "easeOut" }}
             />
           )}
-          <motion.button
-            whileTap={{ scale: 0.94 }}
-            onClick={recording ? stop : start}
-            aria-label={recording ? "녹음 종료" : "녹음 시작"}
-            className={cn(
-              "relative grid h-24 w-24 place-items-center rounded-full transition-colors",
-              recording
-                ? "bg-gradient-to-br from-rose-500 to-red-600 shadow-[0_20px_50px_-12px_rgba(244,63,94,0.7)]"
-                : "bg-gradient-to-br from-sky-400 via-indigo-400 to-fuchsia-500 shadow-[0_20px_50px_-12px_rgba(129,140,248,0.8)]",
-            )}
+          <span className="relative grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-white/20">
+            {recording ? <Square className="h-4 w-4 fill-white text-white" /> : <Mic className="h-5 w-5 text-white" />}
+          </span>
+          <span className="relative min-w-0">
+            <span className="block text-sm font-semibold text-white">{recording ? "녹음 종료" : "녹음 시작"}</span>
+            <span className="block truncate text-[11px] text-white/75">
+              {recording ? "탭하면 저장되고 받아 적기가 끝납니다" : "탭하면 바로 녹음하고 실시간으로 받아 적습니다"}
+            </span>
+          </span>
+        </motion.button>
+
+        {recording && (
+          <button
+            onClick={openTranscript}
+            className="flex h-10 items-center justify-center gap-2 rounded-2xl border border-white/[0.08] bg-surface/70 text-xs text-ink transition active:scale-[0.99]"
           >
-            {recording ? <Square className="h-8 w-8 fill-white text-white" /> : <Mic className="h-9 w-9 text-obsidian" />}
-          </motion.button>
-        </div>
+            <MessageSquareText className="h-3.5 w-3.5 text-rose-300" /> 실시간 녹취 보기
+            {phrases.length > 0 && <span className="text-ink-muted">· {phrases.length}줄</span>}
+          </button>
+        )}
       </div>
 
       <div id="auto-call" className="w-full scroll-mt-6">
@@ -430,22 +499,7 @@ function Home() {
           )}
         </div>
       )}
-
-      {(recording || phrases.length > 0 || interim) && (
-        <section className="w-full rounded-2xl border border-white/[0.06] bg-surface/60 p-4 backdrop-blur-sm">
-          <p className="mb-3 text-[11px] uppercase tracking-wider text-ink-muted">
-            {liveText === false ? "이 기기는 실시간 받아 적기를 지원하지 않습니다" : "실시간 받아 적기"}
-          </p>
-          <ul className="max-h-56 space-y-2 overflow-y-auto text-sm leading-relaxed">
-            {phrases.map((p) => (
-              <li key={p.id} className="text-ink">
-                {p.text}
-              </li>
-            ))}
-            {interim && <li className="italic text-ink-muted">{interim}</li>}
-          </ul>
-        </section>
-      )}
+      {notice && !error && <p className="rounded-xl border border-amber-400/30 bg-amber-400/10 p-3 text-center text-xs text-amber-100">{notice}</p>}
 
       <section id="library" className="w-full scroll-mt-6">
         <div className="mb-3 px-1">
@@ -471,6 +525,13 @@ function Home() {
       </section>
 
       <CallConsentDialog open={consentOpen} onCancel={() => setConsentOpen(false)} onConfirm={confirmAuto} />
+      <MainMenu open={menuOpen} onClose={() => setMenuOpen(false)} onNavigate={navigate} />
+      <TranscriptScreen
+        open={transcriptOpen}
+        onClose={() => setTranscriptOpen(false)}
+        live={{ active: recording, lines: toLines(phrases), interim }}
+        sessions={sessions}
+      />
     </div>
   );
 }

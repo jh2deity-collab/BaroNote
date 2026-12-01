@@ -1,0 +1,195 @@
+"use client";
+
+import { AnimatePresence, motion } from "framer-motion";
+import { ChevronDown, Copy, MessageSquareText, Radio, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { formatRecorded } from "@/lib/phone-format";
+import { type TranscriptLine, type TranscriptSession } from "@/lib/transcript-store";
+import { cn } from "@/lib/utils";
+
+const mmss = (sec: number) => {
+  const total = Math.max(0, Math.floor(sec));
+  return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+};
+
+/** Full-screen transcript: live lines while recording, and the transcripts of earlier recordings. */
+export function TranscriptScreen({
+  open,
+  onClose,
+  live,
+  sessions,
+}: {
+  open: boolean;
+  onClose: () => void;
+  live: { active: boolean; lines: TranscriptLine[]; interim: string };
+  sessions: TranscriptSession[];
+}) {
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const [copied, setCopied] = useState<string | null>(null);
+  const liveRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
+  // Keep the newest live line in view.
+  useEffect(() => {
+    liveRef.current?.scrollTo({ top: liveRef.current.scrollHeight, behavior: "smooth" });
+  }, [live.lines.length, live.interim]);
+
+  const copy = async (session: TranscriptSession) => {
+    const text = session.lines.map((l) => `[${mmss(l.at)}] ${l.text}`).join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(String(session.startedAt));
+      window.setTimeout(() => setCopied(null), 1600);
+    } catch {
+      /* clipboard not available */
+    }
+  };
+
+  return (
+    <AnimatePresence>
+      {open && (
+        <motion.section
+          key="transcript"
+          role="dialog"
+          aria-modal="true"
+          aria-label="녹취"
+          initial={{ opacity: 0, y: 24 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: 24 }}
+          transition={{ type: "spring", damping: 30, stiffness: 300 }}
+          className="fixed inset-0 z-[55] mx-auto flex max-w-md flex-col bg-obsidian bg-[radial-gradient(110%_40%_at_50%_-10%,rgba(139,92,246,0.25),transparent_60%)] px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-[max(1.25rem,env(safe-area-inset-top))] text-ink"
+        >
+          <header className="flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <div className="grid h-9 w-9 place-items-center rounded-xl bg-gradient-to-br from-amber-300 to-rose-400">
+                <MessageSquareText className="h-4 w-4 text-obsidian" />
+              </div>
+              <div>
+                <p className="text-[15px] font-semibold tracking-tight">녹취</p>
+                <p className="text-[11px] text-ink-muted">실시간 받아 적기와 지난 기록</p>
+              </div>
+            </div>
+            <button
+              onClick={onClose}
+              aria-label="녹취 닫기"
+              className="grid h-9 w-9 place-items-center rounded-full border border-line text-ink-muted transition hover:text-ink"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </header>
+
+          {/* Live */}
+          <section className="mt-6 flex min-h-0 flex-col rounded-3xl border border-white/[0.07] bg-surface/70 p-5">
+            <div className="flex items-center justify-between">
+              <p className="text-[11px] uppercase tracking-[0.18em] text-ink-muted">실시간</p>
+              <span
+                className={cn(
+                  "flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px]",
+                  live.active ? "bg-rose-500/15 text-rose-200" : "bg-white/[0.05] text-ink-muted",
+                )}
+              >
+                <Radio className={cn("h-3 w-3", live.active && "animate-pulse")} />
+                {live.active ? "받아 적는 중" : "대기"}
+              </span>
+            </div>
+            <div ref={liveRef} className="mt-4 max-h-[38dvh] min-h-[120px] space-y-3 overflow-y-auto pr-1">
+              {live.lines.length === 0 && !live.interim ? (
+                <p className="py-8 text-center text-sm text-ink-muted">
+                  {live.active ? "말씀하시면 여기에 실시간으로 나타납니다." : "녹음을 시작하면 실시간으로 받아 적습니다."}
+                </p>
+              ) : (
+                <>
+                  {live.lines.map((line, i) => (
+                    <motion.div
+                      key={`${line.at}-${i}`}
+                      initial={{ opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      className="flex gap-3"
+                    >
+                      <span className="mt-0.5 shrink-0 font-mono text-[11px] tabular-nums text-ink-muted/80">{mmss(line.at)}</span>
+                      <p className="text-sm leading-relaxed text-ink">{line.text}</p>
+                    </motion.div>
+                  ))}
+                  {live.interim && (
+                    <div className="flex gap-3">
+                      <span className="mt-0.5 shrink-0 font-mono text-[11px] text-rose-300/80">●</span>
+                      <p className="text-sm italic leading-relaxed text-ink-muted">{live.interim}</p>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </section>
+
+          {/* Earlier transcripts */}
+          <section className="mt-6 flex min-h-0 flex-1 flex-col">
+            <p className="mb-3 px-1 text-[11px] uppercase tracking-[0.18em] text-ink-muted">지난 녹취 {sessions.length > 0 && `· ${sessions.length}`}</p>
+            {sessions.length === 0 ? (
+              <div className="rounded-3xl border border-dashed border-white/10 py-8 text-center text-xs text-ink-muted">
+                아직 저장된 녹취가 없습니다
+              </div>
+            ) : (
+              <ul className="min-h-0 flex-1 space-y-2 overflow-y-auto pb-2">
+                {sessions.map((s) => {
+                  const id = String(s.startedAt);
+                  const open = expanded === id;
+                  const last = s.lines.at(-1)?.at ?? 0;
+                  return (
+                    <li key={id} className="overflow-hidden rounded-2xl border border-white/[0.06] bg-surface/60">
+                      <button
+                        onClick={() => setExpanded(open ? null : id)}
+                        className="flex w-full items-center gap-3 px-4 py-3.5 text-left"
+                        aria-expanded={open}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm text-ink">{s.title}</p>
+                          <p className="mt-0.5 text-[11px] text-ink-muted">
+                            {formatRecorded(new Date(s.startedAt).toISOString())} · {s.lines.length}줄 · {mmss(last)}
+                          </p>
+                        </div>
+                        <ChevronDown className={cn("h-4 w-4 shrink-0 text-ink-muted transition-transform", open && "rotate-180")} />
+                      </button>
+                      <AnimatePresence initial={false}>
+                        {open && (
+                          <motion.div
+                            initial={{ height: 0, opacity: 0 }}
+                            animate={{ height: "auto", opacity: 1 }}
+                            exit={{ height: 0, opacity: 0 }}
+                            className="overflow-hidden"
+                          >
+                            <div className="space-y-3 border-t border-white/[0.06] px-4 py-4">
+                              {s.lines.map((line, i) => (
+                                <div key={i} className="flex gap-3">
+                                  <span className="mt-0.5 shrink-0 font-mono text-[11px] tabular-nums text-ink-muted/80">{mmss(line.at)}</span>
+                                  <p className="text-sm leading-relaxed text-ink">{line.text}</p>
+                                </div>
+                              ))}
+                              <button
+                                onClick={() => void copy(s)}
+                                className="mt-1 flex h-9 items-center gap-2 rounded-full border border-line px-4 text-xs text-ink-muted transition hover:text-ink"
+                              >
+                                <Copy className="h-3.5 w-3.5" /> {copied === id ? "복사했습니다" : "전체 복사"}
+                              </button>
+                            </div>
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+        </motion.section>
+      )}
+    </AnimatePresence>
+  );
+}
