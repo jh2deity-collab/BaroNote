@@ -3,16 +3,11 @@ package com.snpe.baronote.callrec;
 import android.Manifest;
 import android.content.Context;
 import android.content.Intent;
-import android.media.MediaRecorder;
 import android.net.Uri;
 import android.os.Build;
-import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
-import android.speech.RecognitionListener;
-import android.speech.RecognizerIntent;
-import android.speech.SpeechRecognizer;
 import android.telephony.TelephonyManager;
 import android.util.Base64;
 
@@ -28,17 +23,24 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
+import org.json.JSONArray;
+
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.util.ArrayList;
 import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Bridge for the web layer: auto call recording, manual native recording, live transcription and status. */
+/**
+ * Bridge for the web layer: automatic call recording, manual recording with on-device live transcription,
+ * the on-device Korean model, and transcription of saved recordings.
+ *
+ * Events: speechResult {text, final, at}, speechStatus {state, message}, modelProgress {percent},
+ * fileProgress {name, percent}.
+ */
 @CapacitorPlugin(
         name = "CallRecorder",
         permissions = {
@@ -48,66 +50,22 @@ import java.util.regex.Pattern;
         }
 )
 public class CallRecorderPlugin extends Plugin {
-    // call-<startMs>-<durationMs>.m4a: an automatic call recording. rec-<...>.m4a: a manual recording.
-    private static final Pattern FILE_NAME = Pattern.compile("(call|rec)-(\\d+)-(\\d+)\\.m4a");
-    /** Manual recording tries these microphone sources in order (the first that starts wins). */
-    private static final int[] MANUAL_SOURCES = {MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.VOICE_RECOGNITION};
+    // call-<startMs>-<durationMs>.m4a: automatic call recording. rec-<startMs>-<durationMs>.wav: manual recording.
+    private static final Pattern FILE_NAME = Pattern.compile("(call|rec)-(\\d+)-(\\d+)\\.(m4a|wav)");
 
-    // The manual recording in progress (one at a time). Native, so it does not depend on the WebView.
-    private static MediaRecorder manualRecorder;
+    // The manual recording in progress (one at a time).
+    private static VoskEngine.Live manualLive;
     private static File manualFile;
     private static long manualStartedAt;
 
-    // Live transcription (Android SpeechRecognizer, Korean). Results arrive as "speechResult" events.
-    private SpeechRecognizer recognizer;
-    private Intent recognizerIntent;
-    private boolean listening = false;
-    /** Recognition failures in a row (silence does not count). Reset by any result. */
-    private int failures = 0;
     private final Handler handler = new Handler(Looper.getMainLooper());
 
-    private final RecognitionListener recognitionListener = new RecognitionListener() {
-        @Override
-        public void onPartialResults(Bundle partial) {
-            failures = 0;
-            emitSpeech(firstResult(partial), false);
-        }
-
-        @Override
-        public void onResults(Bundle results) {
-            failures = 0;
-            emitSpeech(firstResult(results), true);
-            restartSoon(0);
-        }
-
-        @Override
-        public void onError(int error) {
-            if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                // Silence is normal in a long recording: keep listening without counting it as a failure.
-                emitStatus("listening", "듣는 중");
-                restartSoon(300);
-                return;
-            }
-            failures++;
-            String message = recognitionError(error);
-            CallRecordingService.log("받아 적기 오류", message);
-            if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS || failures >= 5) {
-                // Give up and say why, instead of looping silently.
-                listening = false;
-                emitStatus("error", message + (failures >= 5 ? " (여러 번 실패해 중지했습니다)" : ""));
-                return;
-            }
-            emitStatus("error", message);
-            restartSoon(error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ? 1500 : 800);
-        }
-
-        @Override public void onReadyForSpeech(Bundle params) { emitStatus("listening", "듣는 중"); }
-        @Override public void onBeginningOfSpeech() { emitStatus("hearing", "말씀을 인식하는 중"); }
-        @Override public void onRmsChanged(float rmsdB) {}
-        @Override public void onBufferReceived(byte[] buffer) {}
-        @Override public void onEndOfSpeech() {}
-        @Override public void onEvent(int eventType, Bundle params) {}
-    };
+    @Override
+    public void load() {
+        // Load the Korean model in the background as soon as the app starts.
+        Context context = getContext();
+        new Thread(() -> VoskEngine.preload(context), "baronote-preload").start();
+    }
 
     @PluginMethod
     public void requestPermissions(PluginCall call) {
@@ -136,7 +94,7 @@ public class CallRecorderPlugin extends Plugin {
         call.resolve(result);
     }
 
-    /** Ask only for the microphone (the phone app's own recording). Resolves with { granted }. */
+    /** Ask only for the microphone. Resolves with { granted }. */
     @PluginMethod
     public void requestMicrophone(PluginCall call) {
         if (getPermissionState("microphone") == PermissionState.GRANTED) {
@@ -187,7 +145,7 @@ public class CallRecorderPlugin extends Plugin {
         call.resolve();
     }
 
-    /** Current state for the status line: listening, call in progress, last step and last error. */
+    /** Current state for the status line: listening, call in progress, last step, last error, model installed. */
     @PluginMethod
     public void status(PluginCall call) {
         JSObject result = new JSObject();
@@ -195,7 +153,8 @@ public class CallRecorderPlugin extends Plugin {
         result.put("permitted", hasRequired());
         result.put("inCall", callActive());
         result.put("recordingCall", CallRecordingService.isRecordingCall());
-        result.put("recordingManual", manualRecorder != null);
+        result.put("recordingManual", manualLive != null);
+        result.put("modelInstalled", VoskEngine.installed(getContext()));
         result.put("lastEvent", CallRecordingService.lastEvent());
         result.put("lastError", CallRecordingService.lastError());
         result.put("lastAt", CallRecordingService.lastAt());
@@ -252,7 +211,10 @@ public class CallRecorderPlugin extends Plugin {
         call.resolve();
     }
 
-    /** Start a manual recording with the native recorder. Resolves with { started_ms }. */
+    /**
+     * Start a manual recording. The same microphone input is saved to a WAV file and, when the Korean model is
+     * installed, transcribed live. Resolves with { started_ms, transcribing }.
+     */
     @PluginMethod
     public void recordStart(PluginCall call) {
         if (!state("microphone").equals("granted")) {
@@ -267,71 +229,76 @@ public class CallRecorderPlugin extends Plugin {
             call.reject("통화 자동 녹음이 마이크를 사용 중입니다. 통화가 끝난 뒤 다시 시도하세요.");
             return;
         }
-        if (manualRecorder != null) {
+        if (manualLive != null) {
             call.reject("이미 녹음 중입니다.");
             return;
         }
         long startedAt = System.currentTimeMillis();
         File file = new File(CallRecordingService.callsDir(getContext()), "pending-rec-" + startedAt + ".tmp");
-        String error = "";
-        for (int source : MANUAL_SOURCES) {
-            MediaRecorder recorder = new MediaRecorder();
-            try {
-                recorder.setAudioSource(source);
-                recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
-                recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
-                recorder.setAudioSamplingRate(44100);
-                recorder.setAudioEncodingBitRate(64000);
-                recorder.setOutputFile(file.getAbsolutePath());
-                recorder.prepare();
-                recorder.start();
-                manualRecorder = recorder;
-                manualFile = file;
-                manualStartedAt = startedAt;
-                CallRecordingService.log("녹음 중 (" + (source == MediaRecorder.AudioSource.MIC ? "마이크" : "음성") + ")", null);
-                JSObject result = new JSObject();
-                result.put("started_ms", startedAt);
-                call.resolve(result);
-                return;
-            } catch (Exception e) {
-                error = e.getClass().getSimpleName() + (e.getMessage() == null ? "" : ": " + e.getMessage());
-                recorder.release();
-                //noinspection ResultOfMethodCallIgnored
-                file.delete();
+        VoskEngine.Listener listener = new VoskEngine.Listener() {
+            @Override
+            public void partial(String text) {
+                emitSpeech(text, false, 0);
             }
+
+            @Override
+            public void result(String text, double atSec) {
+                emitSpeech(text, true, atSec);
+            }
+
+            @Override
+            public void status(String state, String message) {
+                emitStatus(state, message);
+            }
+        };
+        try {
+            manualLive = VoskEngine.startLive(getContext(), file, listener);
+        } catch (Exception e) {
+            manualLive = null;
+            //noinspection ResultOfMethodCallIgnored
+            file.delete();
+            CallRecordingService.log("녹음을 시작하지 못함", e.getMessage());
+            call.reject("녹음을 시작하지 못했습니다: " + e.getMessage());
+            return;
         }
-        CallRecordingService.log("녹음을 시작하지 못함", error);
-        call.reject("녹음을 시작하지 못했습니다. 다른 앱이 마이크를 쓰고 있는지 확인하세요. (" + error + ")");
+        manualFile = file;
+        manualStartedAt = startedAt;
+        CallRecordingService.log("녹음 중", null);
+        JSObject result = new JSObject();
+        result.put("started_ms", startedAt);
+        result.put("transcribing", VoskEngine.installed(getContext()));
+        call.resolve(result);
     }
 
-    /** Stop the manual recording and save it to the library folder. Resolves with { name }. */
+    /** Stop the manual recording and keep it as a WAV file. Resolves with { name }. */
     @PluginMethod
     public void recordStop(PluginCall call) {
-        if (manualRecorder == null) {
+        if (manualLive == null) {
             call.reject("진행 중인 녹음이 없습니다.");
             return;
         }
         long durationMs = System.currentTimeMillis() - manualStartedAt;
-        boolean stopped = true;
+        VoskEngine.Live live = manualLive;
+        manualLive = null;
         try {
-            manualRecorder.stop();
-        } catch (RuntimeException tooShort) {
-            stopped = false;
+            VoskEngine.stopLive(live);
+        } catch (IOException e) {
+            call.reject("녹음을 저장하지 못했습니다: " + e.getMessage());
+            return;
         }
-        manualRecorder.release();
-        manualRecorder = null;
         File file = manualFile;
         manualFile = null;
-        if (!stopped || file == null || file.length() == 0) {
+        // A WAV header is 44 bytes; anything shorter has no audio in it.
+        if (file == null || !file.isFile() || file.length() <= 44) {
             if (file != null) {
                 //noinspection ResultOfMethodCallIgnored
                 file.delete();
             }
-            CallRecordingService.log("녹음이 비어 저장되지 않음", "녹음이 너무 짧았거나 마이크 입력이 없었습니다.");
+            CallRecordingService.log("녹음이 비어 저장되지 않음", "마이크 입력이 없었습니다.");
             call.reject("녹음이 너무 짧아 저장하지 못했습니다.");
             return;
         }
-        String name = "rec-" + manualStartedAt + "-" + durationMs + ".m4a";
+        String name = "rec-" + manualStartedAt + "-" + durationMs + ".wav";
         File done = new File(CallRecordingService.callsDir(getContext()), name);
         if (!file.renameTo(done)) {
             //noinspection ResultOfMethodCallIgnored
@@ -345,108 +312,83 @@ public class CallRecorderPlugin extends Plugin {
         call.resolve(result);
     }
 
-    /** Start live transcription. Fails with a clear reason during a call or when the device has no recognizer. */
     @PluginMethod
-    public void speechStart(PluginCall call) {
-        if (!state("microphone").equals("granted")) {
-            call.reject("마이크 권한이 꺼져 있습니다.");
-            return;
-        }
-        if (callActive()) {
-            call.reject("통화 중에는 받아 적기를 지원하지 않습니다.");
-            return;
-        }
-        if (!SpeechRecognizer.isRecognitionAvailable(getContext())) {
-            call.reject("이 기기에서는 실시간 받아 적기를 지원하지 않습니다.");
-            return;
-        }
-        listening = true;
-        failures = 0;
-        emitStatus("listening", "듣는 중");
-        getActivity().runOnUiThread(() -> {
-            // Start from a clean recognizer every time: a stuck one is the usual reason a second session fails.
-            if (recognizer != null) {
-                recognizer.destroy();
-                recognizer = null;
-            }
-            recognizer = SpeechRecognizer.createSpeechRecognizer(getContext());
-            recognizer.setRecognitionListener(recognitionListener);
-            recognizerIntent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ko-KR")
-                    .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getContext().getPackageName());
-            listenAgain();
-        });
-        call.resolve();
+    public void modelStatus(PluginCall call) {
+        JSObject result = new JSObject();
+        result.put("installed", VoskEngine.installed(getContext()));
+        call.resolve(result);
     }
 
+    /** Downloads the Korean model (about 87 MB, once). Progress arrives as modelProgress events. */
     @PluginMethod
-    public void speechStop(PluginCall call) {
-        listening = false;
-        emitStatus("stopped", "");
-        getActivity().runOnUiThread(() -> {
-            handler.removeCallbacksAndMessages(null);
-            if (recognizer != null) {
-                recognizer.stopListening();
-                recognizer.destroy();
-                recognizer = null;
+    public void installModel(PluginCall call) {
+        Context context = getContext();
+        new Thread(() -> {
+            try {
+                VoskEngine.install(context, percent -> {
+                    JSObject data = new JSObject();
+                    data.put("percent", percent);
+                    postEvent("modelProgress", data);
+                });
+                JSObject result = new JSObject();
+                result.put("installed", true);
+                handler.post(() -> call.resolve(result));
+            } catch (Exception e) {
+                handler.post(() -> call.reject("받아쓰기 엔진을 설치하지 못했습니다: " + e.getMessage()));
             }
-        });
-        call.resolve();
+        }, "baronote-model").start();
     }
 
-    private void listenAgain() {
-        if (listening && recognizer != null) recognizer.startListening(recognizerIntent);
-    }
-
-    private void restartSoon(long delayMs) {
-        handler.postDelayed(() -> {
-            if (listening) listenAgain();
-        }, delayMs);
-    }
-
-    private static String firstResult(Bundle bundle) {
-        if (bundle == null) return null;
-        ArrayList<String> list = bundle.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-        return list == null || list.isEmpty() ? null : list.get(0);
-    }
-
-    /** Recognizer state for the transcript screen: listening, hearing, error or stopped. */
-    private void emitStatus(String state, String message) {
-        JSObject data = new JSObject();
-        data.put("state", state);
-        data.put("message", message == null ? "" : message);
-        notifyListeners("speechStatus", data);
-    }
-
-    /** Korean reason for a recognizer error, so the user sees what failed. */
-    private static String recognitionError(int error) {
-        switch (error) {
-            case SpeechRecognizer.ERROR_NETWORK:
-            case SpeechRecognizer.ERROR_NETWORK_TIMEOUT:
-                return "인터넷 연결이 없어 음성 인식을 할 수 없습니다.";
-            case SpeechRecognizer.ERROR_AUDIO:
-                return "마이크 입력을 음성 인식기가 받지 못했습니다. 이 기기는 녹음과 동시에 받아 적기를 지원하지 않을 수 있습니다.";
-            case SpeechRecognizer.ERROR_RECOGNIZER_BUSY:
-                return "음성 인식기가 다른 작업으로 바쁩니다.";
-            case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS:
-                return "음성 인식 권한이 없습니다.";
-            case SpeechRecognizer.ERROR_SERVER:
-                return "음성 인식 서버가 응답하지 않습니다.";
-            case SpeechRecognizer.ERROR_CLIENT:
-                return "음성 인식 연결에 실패했습니다.";
-            default:
-                return "음성 인식 오류 (" + error + ")";
+    /** Transcribes a saved recording (WAV or m4a). Resolves with { lines: [{text, at}] }. */
+    @PluginMethod
+    public void transcribeFile(PluginCall call) {
+        String name = call.getString("name");
+        File file = resolveFile(name);
+        if (file == null) {
+            call.reject("녹음 파일을 찾을 수 없습니다.");
+            return;
         }
+        Context context = getContext();
+        if (!VoskEngine.installed(context)) {
+            call.reject("받아쓰기 엔진을 먼저 설치하세요.");
+            return;
+        }
+        new Thread(() -> {
+            try {
+                JSONArray lines = VoskEngine.transcribe(context, file, percent -> {
+                    JSObject data = new JSObject();
+                    data.put("name", name);
+                    data.put("percent", percent);
+                    postEvent("fileProgress", data);
+                });
+                JSObject result = new JSObject();
+                result.put("lines", lines);
+                handler.post(() -> call.resolve(result));
+            } catch (Exception e) {
+                handler.post(() -> call.reject("녹취하지 못했습니다: " + e.getMessage()));
+            }
+        }, "baronote-transcribe").start();
     }
 
-    private void emitSpeech(String text, boolean isFinal) {
+    private void emitSpeech(String text, boolean isFinal, double atSec) {
         if (text == null || text.trim().isEmpty()) return;
         JSObject data = new JSObject();
         data.put("text", text.trim());
         data.put("final", isFinal);
-        notifyListeners("speechResult", data);
+        data.put("at", atSec);
+        postEvent("speechResult", data);
+    }
+
+    private void emitStatus(String state, String message) {
+        JSObject data = new JSObject();
+        data.put("state", state);
+        data.put("message", message == null ? "" : message);
+        postEvent("speechStatus", data);
+    }
+
+    /** Events may come from background threads: deliver them on the main thread. */
+    private void postEvent(String name, JSObject data) {
+        handler.post(() -> notifyListeners(name, data));
     }
 
     private File resolveFile(String name) {

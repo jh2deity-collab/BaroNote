@@ -13,22 +13,27 @@ import {
   autoCallWanted,
   disableAutoCall,
   enableAutoCall,
+  engineInstalled,
   ensureMicrophone,
-  importCallRecordings,
+  installEngine,
   isNativeApp,
+  listNativeRecordings,
   openAppSettings,
+  readNativeAudio,
   readNativeStatus,
+  removeNativeRecording,
   resumeAutoCall,
   startNativeRecording,
-  startNativeSpeech,
   stopNativeRecording,
+  transcribeNativeFile,
   type SpeechEvent,
   type SpeechStatus,
 } from "@/lib/call-recorder";
-import { formatRecorded, formatTotal, signature, uuid } from "@/lib/phone-format";
+import { librarySignature, fromNative, fromStored, type LibraryItem } from "@/lib/library";
+import { formatRecorded, formatTotal, uuid } from "@/lib/phone-format";
 import { phoneStore, type PendingRecording } from "@/lib/phone-store";
 import { getRecognitionCtor, recognitionErrorMessage, type RecognitionEvent, type SpeechRecognitionLike } from "@/lib/speech";
-import { loadTranscripts, saveTranscript, type TranscriptLine, type TranscriptSession } from "@/lib/transcript-store";
+import { loadTranscripts, removeTranscript, saveTranscript, type TranscriptLine, type TranscriptSession } from "@/lib/transcript-store";
 import { cn, formatClock } from "@/lib/utils";
 
 const BASE = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
@@ -51,7 +56,7 @@ interface Phrase {
 const toLines = (phrases: Phrase[]): TranscriptLine[] => phrases.map((p) => ({ text: p.text, at: p.start }));
 
 /* ------------------------------------------------------------------ */
-/* Home: recording, automatic call recording and the local library    */
+/* Home: recording, automatic call recording, transcripts, library    */
 /* ------------------------------------------------------------------ */
 function Home() {
   const native = isNativeApp();
@@ -62,11 +67,19 @@ function Home() {
   const [interim, setInterim] = useState("");
   const [phrases, setPhrases] = useState<Phrase[]>([]);
   const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
-  const [library, setLibrary] = useState<PendingRecording[]>([]);
+  const [library, setLibrary] = useState<LibraryItem[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [micBlocked, setMicBlocked] = useState(false);
   const [asr, setAsr] = useState<SpeechStatus>({ state: "stopped", message: "" });
+  const [diag, setDiag] = useState<{ text: string; tone: "info" | "error" } | null>(null);
+
+  const [engine, setEngine] = useState<{ installed: boolean; progress: number | null; error: string | null }>({
+    installed: false,
+    progress: null,
+    error: null,
+  });
+  const [busy, setBusy] = useState<{ id: string; percent: number } | null>(null);
 
   const [autoOn, setAutoOn] = useState(false);
   const [autoBusy, setAutoBusy] = useState(false);
@@ -77,12 +90,12 @@ function Home() {
   const [transcriptOpen, setTranscriptOpen] = useState(false);
   const [sessions, setSessions] = useState<TranscriptSession[]>([]);
 
+  // Browser recording (only where the browser can record; the Android app uses the native recorder).
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const micRef = useRef<MediaStream | null>(null);
   const ctxRef = useRef<AudioContext | null>(null);
   const recogRef = useRef<SpeechRecognitionLike | null>(null);
-  const stopSpeechRef = useRef<(() => Promise<void>) | null>(null);
   const runningRef = useRef(false);
   const startedAtRef = useRef(0);
   const phrasesRef = useRef<Phrase[]>([]);
@@ -90,17 +103,18 @@ function Home() {
   const lockRef = useRef<{ release(): Promise<void> } | null>(null);
   const titleRef = useRef("");
 
-  const [diag, setDiag] = useState<{ text: string; tone: "info" | "error" } | null>(null);
-
-  const refreshLibrary = useCallback(
-    () => phoneStore.all().then((next) => setLibrary((prev) => (signature(prev) === signature(next) ? prev : next))),
-    [],
-  );
+  const refreshLibrary = useCallback(async () => {
+    const stored = (await phoneStore.all()).map(fromStored);
+    const onDevice = isNativeApp() ? (await listNativeRecordings()).map(fromNative) : [];
+    const merged = [...onDevice, ...stored].sort((a, b) => b.startedAt - a.startedAt);
+    setLibrary((prev) => (librarySignature(prev) === librarySignature(merged) ? prev : merged));
+  }, []);
 
   // Shows the native side's last step, so a call that was not recorded says why.
   const refreshDiag = useCallback(async () => {
     const s = await readNativeStatus();
     if (!s) return setDiag(null);
+    setEngine((e) => ({ ...e, installed: s.modelInstalled }));
     if (s.lastError) setDiag({ text: `${s.lastEvent || "최근 상태"} — ${s.lastError}`, tone: "error" });
     else if (s.lastEvent) setDiag({ text: s.lastEvent, tone: "info" });
     else setDiag(null);
@@ -108,13 +122,15 @@ function Home() {
 
   useEffect(() => {
     setAutoOn(autoCallWanted());
+    setSessions(loadTranscripts());
     void resumeAutoCall().catch(() => undefined);
+    void engineInstalled().then((installed) => setEngine((e) => ({ ...e, installed })));
     // Ask for the microphone as soon as the app opens, so the first tap on record just works.
     void ensureMicrophone()
       .then((r) => setMicBlocked(r === "denied"))
       .catch(() => undefined);
     const pull = () => {
-      void importCallRecordings().catch(() => 0).then(() => refreshLibrary());
+      void refreshLibrary().catch(() => undefined);
       void refreshDiag();
     };
     pull();
@@ -128,7 +144,6 @@ function Home() {
       document.removeEventListener("visibilitychange", onVisible);
       runningRef.current = false;
       recogRef.current?.abort();
-      void stopSpeechRef.current?.();
       micRef.current?.getTracks().forEach((t) => t.stop());
       ctxRef.current?.close().catch(() => undefined);
       void lockRef.current?.release().catch(() => undefined);
@@ -160,16 +175,16 @@ function Home() {
   }, []);
 
   /* ---- live transcription ------------------------------------------ */
-  const pushFinal = (text: string) => {
+  const pushFinal = (text: string, atSec?: number) => {
     const end = (Date.now() - startedAtRef.current) / 1000;
-    const start = phrasesRef.current.at(-1)?.end ?? 0;
-    const phrase = { id: ++phraseSeq.current, text, start, end };
+    const start = atSec ?? phrasesRef.current.at(-1)?.end ?? 0;
+    const phrase = { id: ++phraseSeq.current, text, start, end: Math.max(start, end) };
     phrasesRef.current = [...phrasesRef.current, phrase];
     setPhrases(phrasesRef.current);
     setInterim("");
   };
 
-  // Browser: the Web Speech API, where the browser provides it.
+  // Browser only: the Web Speech API, where the browser provides it.
   const startWebRecognition = () => {
     const Ctor = getRecognitionCtor();
     if (!Ctor) return;
@@ -209,24 +224,6 @@ function Home() {
     }
   };
 
-  // Android app: the native speech recognizer. Its state (and any error reason) is shown on the 녹취 screen.
-  const startNativeTranscript = async () => {
-    await stopSpeechRef.current?.();
-    stopSpeechRef.current = null;
-    setAsr({ state: "listening", message: "듣기 준비 중" });
-    try {
-      stopSpeechRef.current = await startNativeSpeech(
-        (e: SpeechEvent) => {
-          if (e.final) pushFinal(e.text);
-          else setInterim(e.text);
-        },
-        (s: SpeechStatus) => setAsr(s),
-      );
-    } catch (e) {
-      setAsr({ state: "error", message: `실시간 받아 적기를 시작하지 못했습니다. 녹음은 계속됩니다. (${errorText(e)})` });
-    }
-  };
-
   const beginSession = () => {
     titleRef.current = title.trim();
     phrasesRef.current = [];
@@ -241,17 +238,27 @@ function Home() {
   };
 
   /* ---- recording ---------------------------------------------------- */
-  // Android app: native recorder, so recording does not depend on the WebView.
+  // Android app: one microphone input is saved to the device and transcribed live on the device.
   const startNative = async () => {
     if ((await ensureMicrophone()) === "denied") {
       setMicBlocked(true);
       return setError("마이크 권한이 꺼져 있습니다. 허용하면 바로 녹음을 시작할 수 있습니다.");
     }
     try {
-      const startedMs = await startNativeRecording(title.trim());
-      startedAtRef.current = startedMs;
+      const { startedAt, transcribing } = await startNativeRecording(title.trim(), {
+        onResult: (e: SpeechEvent) => {
+          if (e.final) pushFinal(e.text, e.at);
+          else setInterim(e.text);
+        },
+        onStatus: (s: SpeechStatus) => setAsr(s),
+      });
+      startedAtRef.current = startedAt;
       beginSession();
-      void startNativeTranscript();
+      setAsr(
+        transcribing
+          ? { state: "listening", message: "듣기 준비 중" }
+          : { state: "stopped", message: "받아쓰기 엔진을 설치하면 녹음하면서 실시간으로 녹취됩니다." },
+      );
     } catch (e) {
       setError(`녹음을 시작할 수 없습니다: ${errorText(e)}`);
     }
@@ -322,6 +329,7 @@ function Home() {
     try {
       await phoneStore.put(item);
       saveTranscript({ startedAt: startedAtRef.current, title: item.title, lines: toLines(phrasesRef.current) });
+      setSessions(loadTranscripts());
       await refreshLibrary();
     } catch (e) {
       setError(`이 기기에 저장하지 못했습니다: ${errorText(e)}`);
@@ -338,15 +346,13 @@ function Home() {
       const startedAt = startedAtRef.current;
       const lines = toLines(phrasesRef.current);
       const savedTitle = titleRef.current || defaultTitle(startedAt);
-      void stopSpeechRef.current?.();
-      stopSpeechRef.current = null;
       stopNativeRecording()
         .then(() => {
           saveTranscript({ startedAt, title: savedTitle, lines });
           setSessions(loadTranscripts());
-          void refreshDiag();
           return refreshLibrary();
         })
+        .then(() => refreshDiag())
         .catch((e) => setError(`녹음을 저장하지 못했습니다: ${errorText(e)}`));
       return;
     }
@@ -361,10 +367,50 @@ function Home() {
     lockRef.current = null;
   };
 
-  const removeRecording = async (item: PendingRecording) => {
+  /* ---- library ------------------------------------------------------- */
+  const playUrl = async (item: LibraryItem): Promise<string> => {
+    const blob = item.nativeName ? await readNativeAudio(item.nativeName) : item.stored?.blob;
+    if (!blob) throw new Error("녹음을 찾을 수 없습니다.");
+    return URL.createObjectURL(blob);
+  };
+
+  const removeItem = async (item: LibraryItem) => {
     if (!confirm("이 녹음을 지울까요? 지우면 되돌릴 수 없습니다.")) return;
-    await phoneStore.remove(item.client_ref);
+    if (item.nativeName) await removeNativeRecording(item.nativeName, item.startedAt);
+    else if (item.stored) await phoneStore.remove(item.stored.client_ref);
+    removeTranscript(item.startedAt);
+    setSessions(loadTranscripts());
     await refreshLibrary();
+  };
+
+  const transcribeItem = async (item: LibraryItem) => {
+    if (!item.nativeName) return;
+    if (!engine.installed) {
+      setTranscriptOpen(true);
+      return;
+    }
+    setBusy({ id: item.id, percent: 0 });
+    setError(null);
+    try {
+      const lines = await transcribeNativeFile(item.nativeName, (percent) => setBusy({ id: item.id, percent }));
+      saveTranscript({ startedAt: item.startedAt, title: item.title, lines: lines.map((l) => ({ text: l.text, at: l.at })) });
+      setSessions(loadTranscripts());
+      setNotice(lines.length ? "녹취가 완료되었습니다. 녹취 화면에서 확인하세요." : "인식된 음성이 없습니다.");
+    } catch (e) {
+      setError(`녹취하지 못했습니다: ${errorText(e)}`);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const installRecognizer = async () => {
+    setEngine((e) => ({ ...e, progress: 0, error: null }));
+    try {
+      await installEngine((percent) => setEngine((e) => ({ ...e, progress: percent })));
+      setEngine({ installed: true, progress: null, error: null });
+    } catch (e) {
+      setEngine((prev) => ({ ...prev, progress: null, error: `설치하지 못했습니다: ${errorText(e)}` }));
+    }
   };
 
   /* ---- auto call recording ------------------------------------------ */
@@ -396,11 +442,15 @@ function Home() {
   };
 
   /* ---- menu ---------------------------------------------------------- */
+  const openTranscript = () => {
+    setSessions(loadTranscripts());
+    setTranscriptOpen(true);
+  };
+
   const navigate = (target: MenuTarget) => {
     setMenuOpen(false);
     if (target === "transcript") {
-      setSessions(loadTranscripts());
-      window.setTimeout(() => setTranscriptOpen(true), 220);
+      window.setTimeout(openTranscript, 220);
       return;
     }
     // Let the menu finish closing before scrolling.
@@ -413,12 +463,8 @@ function Home() {
     }, 220);
   };
 
-  const openTranscript = () => {
-    setSessions(loadTranscripts());
-    setTranscriptOpen(true);
-  };
-
-  const totalSec = library.reduce((sum, q) => sum + q.duration_sec, 0);
+  const transcribed = new Set(sessions.map((s) => String(s.startedAt)));
+  const totalSec = library.reduce((sum, q) => sum + q.durationSec, 0);
 
   return (
     <div className="mx-auto flex min-h-[100dvh] w-full max-w-md flex-col gap-5 bg-obsidian bg-[radial-gradient(110%_55%_at_50%_-10%,rgba(139,92,246,0.30),transparent_60%),radial-gradient(80%_50%_at_100%_100%,rgba(56,189,248,0.18),transparent_60%)] px-5 pb-8 pt-[max(1.25rem,env(safe-area-inset-top))] text-ink">
@@ -543,8 +589,16 @@ function Home() {
           </div>
         ) : (
           <ul className="space-y-2">
-            {library.map((q) => (
-              <LibraryRow key={q.client_ref} item={q} onDelete={removeRecording} />
+            {library.map((item) => (
+              <LibraryRow
+                key={item.id}
+                item={item}
+                transcribed={transcribed.has(String(item.startedAt))}
+                busy={busy?.id === item.id ? busy.percent : null}
+                onPlay={playUrl}
+                onTranscribe={transcribeItem}
+                onDelete={removeItem}
+              />
             ))}
           </ul>
         )}
@@ -556,8 +610,13 @@ function Home() {
         open={transcriptOpen}
         onClose={() => setTranscriptOpen(false)}
         live={{ active: recording, lines: toLines(phrases), interim, status: asr }}
-        onRetry={recording && native ? () => void startNativeTranscript() : undefined}
         sessions={sessions}
+        engine={{
+          installed: engine.installed,
+          progress: engine.progress,
+          error: engine.error,
+          onInstall: () => void installRecognizer(),
+        }}
       />
     </div>
   );

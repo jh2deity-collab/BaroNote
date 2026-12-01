@@ -1,7 +1,7 @@
 "use client";
 
 import { AnimatePresence, motion } from "framer-motion";
-import { AlertTriangle, ChevronDown, Copy, MessageSquareText, Radio, RotateCw, X } from "lucide-react";
+import { AlertTriangle, Check, ChevronDown, Copy, Download, MessageSquareText, Radio, RotateCw, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { type SpeechStatus } from "@/lib/call-recorder";
 import { formatRecorded } from "@/lib/phone-format";
@@ -27,6 +27,7 @@ export function TranscriptScreen({
   live,
   sessions,
   onRetry,
+  engine,
 }: {
   open: boolean;
   onClose: () => void;
@@ -34,6 +35,8 @@ export function TranscriptScreen({
   sessions: TranscriptSession[];
   /** Shown when recognition failed: restarts it. */
   onRetry?: () => void;
+  /** The on-device Korean engine: install it once, then recording and transcription work offline. */
+  engine: { installed: boolean; progress: number | null; error: string | null; onInstall: () => void };
 }) {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
@@ -96,6 +99,49 @@ export function TranscriptScreen({
               <X className="h-4 w-4" />
             </button>
           </header>
+
+          {/* Engine */}
+          <section className="mt-6 rounded-3xl border border-white/[0.07] bg-surface/70 p-4">
+            {engine.installed ? (
+              <div className="flex items-center gap-3">
+                <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-emerald-400/15 text-emerald-300">
+                  <Check className="h-4 w-4" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-sm text-ink">기기 안에서 받아쓰기 준비됨</p>
+                  <p className="text-[11px] text-ink-muted">인터넷 없이 녹음과 녹취가 됩니다</p>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex items-center gap-3">
+                  <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-amber-300 to-rose-400 text-obsidian">
+                    <Download className="h-4 w-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-sm text-ink">받아쓰기 엔진 설치</p>
+                    <p className="text-[11px] text-ink-muted">한국어 음성 모델 약 87MB · 최초 1회, 와이파이 권장</p>
+                  </div>
+                </div>
+                {engine.progress !== null ? (
+                  <div>
+                    <div className="h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
+                      <div className="h-full rounded-full bg-gradient-to-r from-amber-300 to-rose-400 transition-[width] duration-300" style={{ width: `${engine.progress}%` }} />
+                    </div>
+                    <p className="mt-1.5 text-right text-[11px] text-ink-muted">{engine.progress}%</p>
+                  </div>
+                ) : (
+                  <button
+                    onClick={engine.onInstall}
+                    className="flex h-10 w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-amber-300 to-rose-400 text-sm font-semibold text-obsidian transition active:scale-[0.99]"
+                  >
+                    <Download className="h-4 w-4" /> 설치하기
+                  </button>
+                )}
+                {engine.error && <p className="text-[11px] leading-relaxed text-red-200">{engine.error}</p>}
+              </div>
+            )}
+          </section>
 
           {/* Live */}
           <section className="mt-6 flex min-h-0 flex-col rounded-3xl border border-white/[0.07] bg-surface/70 p-5">

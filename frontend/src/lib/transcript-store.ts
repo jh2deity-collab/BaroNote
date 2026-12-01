@@ -34,6 +34,12 @@ export function saveTranscript(session: TranscriptSession) {
   window.localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(kept.map((s) => [String(s.startedAt), s]))));
 }
 
+export function removeTranscript(startedAt: number) {
+  const all = readAll();
+  delete all[String(startedAt)];
+  window.localStorage.setItem(KEY, JSON.stringify(all));
+}
+
 export function loadTranscripts(): TranscriptSession[] {
   if (typeof window === "undefined") return [];
   return Object.values(readAll()).sort((a, b) => b.startedAt - a.startedAt);
