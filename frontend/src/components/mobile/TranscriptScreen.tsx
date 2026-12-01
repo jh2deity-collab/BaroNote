@@ -1,7 +1,7 @@
 "use client";
 
 import { AnimatePresence, motion } from "framer-motion";
-import { AlertTriangle, Check, ChevronDown, Copy, Download, MessageSquareText, Radio, RotateCw, X } from "lucide-react";
+import { AlertTriangle, Check, ChevronDown, Copy, Download, MessageSquareText, Monitor, Radio, RotateCw, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { type SpeechStatus } from "@/lib/call-recorder";
 import { formatRecorded } from "@/lib/phone-format";
@@ -28,6 +28,7 @@ export function TranscriptScreen({
   sessions,
   onRetry,
   engine,
+  desktop,
 }: {
   open: boolean;
   onClose: () => void;
@@ -37,6 +38,8 @@ export function TranscriptScreen({
   onRetry?: () => void;
   /** The on-device Korean engine: install it once, then recording and transcription work offline. */
   engine: { installed: boolean; progress: number | null; error: string | null; onInstall: () => void };
+  /** The desktop BaroNote transcribes uploaded recordings with Deepgram (same Wi-Fi). */
+  desktop: { connected: boolean; name: string; pending: number; onConnect: () => void; onDisconnect: () => void };
 }) {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
@@ -140,6 +143,37 @@ export function TranscriptScreen({
                 )}
                 {engine.error && <p className="text-[11px] leading-relaxed text-red-200">{engine.error}</p>}
               </div>
+            )}
+          </section>
+
+          {/* Desktop */}
+          <section className="mt-3 rounded-3xl border border-white/[0.07] bg-surface/70 p-4">
+            {desktop.connected ? (
+              <div className="flex items-center gap-3">
+                <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-sky-400/15 text-sky-300">
+                  <Monitor className="h-4 w-4" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm text-ink">데스크톱 받아쓰기 · {desktop.name}</p>
+                  <p className="text-[11px] text-ink-muted">
+                    {desktop.pending > 0 ? `처리 중 ${desktop.pending}건 · 완료되면 자동으로 올라옵니다` : "녹음이 자동으로 올라가 더 정확하게 받아씁니다"}
+                  </p>
+                </div>
+                <button onClick={desktop.onDisconnect} className="h-8 shrink-0 rounded-full border border-line px-3 text-[11px] text-ink-muted hover:text-ink">
+                  연결 해제
+                </button>
+              </div>
+            ) : (
+              <button onClick={desktop.onConnect} className="flex w-full items-center gap-3 text-left">
+                <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-white/[0.06] text-ink-muted">
+                  <Monitor className="h-4 w-4" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm text-ink">데스크톱에 연결</p>
+                  <p className="text-[11px] text-ink-muted">같은 Wi-Fi의 BaroNote에서 더 정확하게 받아씁니다</p>
+                </div>
+                <ChevronDown className="h-4 w-4 -rotate-90 text-ink-muted" />
+              </button>
             )}
           </section>
 

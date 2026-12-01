@@ -9,6 +9,8 @@ const config: CapacitorConfig = {
   backgroundColor: '#09090B',
   android: {
     backgroundColor: '#09090B',
+    // The phone reaches the desktop on the same Wi-Fi over plain HTTP (the user chose this trade-off).
+    allowMixedContent: true,
   },
 };
 

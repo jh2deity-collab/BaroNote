@@ -5,6 +5,7 @@ import { MessageSquareText, Mic, Square } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Waveform } from "@/components/Waveform";
 import { AutoCallCard, CallConsentDialog } from "@/components/mobile/AutoCallCard";
+import { DesktopSheet } from "@/components/mobile/DesktopSheet";
 import { InstallPrompt } from "@/components/mobile/InstallPrompt";
 import { LibraryRow } from "@/components/mobile/LibraryRow";
 import { MainMenu, type MenuTarget } from "@/components/mobile/MainMenu";
@@ -29,6 +30,7 @@ import {
   type SpeechEvent,
   type SpeechStatus,
 } from "@/lib/call-recorder";
+import { clearLink, loadLink, syncDesktop, type DesktopLink } from "@/lib/desktop";
 import { librarySignature, fromNative, fromStored, type LibraryItem } from "@/lib/library";
 import { formatRecorded, formatTotal, uuid } from "@/lib/phone-format";
 import { phoneStore, type PendingRecording } from "@/lib/phone-store";
@@ -90,6 +92,10 @@ function Home() {
   const [transcriptOpen, setTranscriptOpen] = useState(false);
   const [sessions, setSessions] = useState<TranscriptSession[]>([]);
 
+  const [desk, setDesk] = useState<DesktopLink | null>(null);
+  const [deskPending, setDeskPending] = useState(0);
+  const [deskSheet, setDeskSheet] = useState(false);
+
   // Browser recording (only where the browser can record; the Android app uses the native recorder).
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
@@ -120,8 +126,25 @@ function Home() {
     else setDiag(null);
   }, []);
 
+  // Uploads new recordings to the desktop and brings back finished transcripts. Safe to call often.
+  const runDesktopSync = useCallback(async () => {
+    if (!loadLink() || !isNativeApp()) return;
+    try {
+      const r = await syncDesktop();
+      setDeskPending(r.pending);
+      if (r.finished) {
+        setSessions(loadTranscripts());
+        setNotice("데스크톱 받아쓰기 결과가 도착했습니다.");
+      }
+    } catch (e) {
+      setDesk(loadLink());
+      setNotice(errorText(e));
+    }
+  }, []);
+
   useEffect(() => {
     setAutoOn(autoCallWanted());
+    setDesk(loadLink());
     setSessions(loadTranscripts());
     void resumeAutoCall().catch(() => undefined);
     void engineInstalled().then((installed) => setEngine((e) => ({ ...e, installed })));
@@ -132,6 +155,7 @@ function Home() {
     const pull = () => {
       void refreshLibrary().catch(() => undefined);
       void refreshDiag();
+      void runDesktopSync();
     };
     pull();
     const timer = window.setInterval(pull, 15000);
@@ -148,7 +172,7 @@ function Home() {
       ctxRef.current?.close().catch(() => undefined);
       void lockRef.current?.release().catch(() => undefined);
     };
-  }, [refreshLibrary, refreshDiag]);
+  }, [refreshLibrary, refreshDiag, runDesktopSync]);
 
   useEffect(() => {
     if (!recording) return;
@@ -353,6 +377,7 @@ function Home() {
           return refreshLibrary();
         })
         .then(() => refreshDiag())
+        .then(() => runDesktopSync())
         .catch((e) => setError(`녹음을 저장하지 못했습니다: ${errorText(e)}`));
       return;
     }
@@ -616,6 +641,26 @@ function Home() {
           progress: engine.progress,
           error: engine.error,
           onInstall: () => void installRecognizer(),
+        }}
+        desktop={{
+          connected: desk !== null,
+          name: desk?.name ?? "",
+          pending: deskPending,
+          onConnect: () => setDeskSheet(true),
+          onDisconnect: () => {
+            clearLink();
+            setDesk(null);
+            setDeskPending(0);
+          },
+        }}
+      />
+      <DesktopSheet
+        open={deskSheet}
+        onClose={() => setDeskSheet(false)}
+        onConnected={(link) => {
+          setDesk(link);
+          setNotice("데스크톱에 연결했습니다. 녹음이 자동으로 올라갑니다.");
+          void runDesktopSync();
         }}
       />
     </div>
