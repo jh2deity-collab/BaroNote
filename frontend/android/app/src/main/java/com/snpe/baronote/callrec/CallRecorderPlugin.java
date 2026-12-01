@@ -62,33 +62,47 @@ public class CallRecorderPlugin extends Plugin {
     private SpeechRecognizer recognizer;
     private Intent recognizerIntent;
     private boolean listening = false;
+    /** Recognition failures in a row (silence does not count). Reset by any result. */
+    private int failures = 0;
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     private final RecognitionListener recognitionListener = new RecognitionListener() {
         @Override
         public void onPartialResults(Bundle partial) {
+            failures = 0;
             emitSpeech(firstResult(partial), false);
         }
 
         @Override
         public void onResults(Bundle results) {
+            failures = 0;
             emitSpeech(firstResult(results), true);
             restartSoon(0);
         }
 
         @Override
         public void onError(int error) {
-            if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
-                listening = false;
-                CallRecordingService.log("받아 적기 중지", "음성 인식 권한이 없습니다.");
+            if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                // Silence is normal in a long recording: keep listening without counting it as a failure.
+                emitStatus("listening", "듣는 중");
+                restartSoon(300);
                 return;
             }
-            // Silence and timeouts are normal in a long recording: keep listening.
-            restartSoon(error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ? 1500 : 300);
+            failures++;
+            String message = recognitionError(error);
+            CallRecordingService.log("받아 적기 오류", message);
+            if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS || failures >= 5) {
+                // Give up and say why, instead of looping silently.
+                listening = false;
+                emitStatus("error", message + (failures >= 5 ? " (여러 번 실패해 중지했습니다)" : ""));
+                return;
+            }
+            emitStatus("error", message);
+            restartSoon(error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ? 1500 : 800);
         }
 
-        @Override public void onReadyForSpeech(Bundle params) {}
-        @Override public void onBeginningOfSpeech() {}
+        @Override public void onReadyForSpeech(Bundle params) { emitStatus("listening", "듣는 중"); }
+        @Override public void onBeginningOfSpeech() { emitStatus("hearing", "말씀을 인식하는 중"); }
         @Override public void onRmsChanged(float rmsdB) {}
         @Override public void onBufferReceived(byte[] buffer) {}
         @Override public void onEndOfSpeech() {}
@@ -347,6 +361,8 @@ public class CallRecorderPlugin extends Plugin {
             return;
         }
         listening = true;
+        failures = 0;
+        emitStatus("listening", "듣는 중");
         getActivity().runOnUiThread(() -> {
             // Start from a clean recognizer every time: a stuck one is the usual reason a second session fails.
             if (recognizer != null) {
@@ -368,6 +384,7 @@ public class CallRecorderPlugin extends Plugin {
     @PluginMethod
     public void speechStop(PluginCall call) {
         listening = false;
+        emitStatus("stopped", "");
         getActivity().runOnUiThread(() -> {
             handler.removeCallbacksAndMessages(null);
             if (recognizer != null) {
@@ -393,6 +410,35 @@ public class CallRecorderPlugin extends Plugin {
         if (bundle == null) return null;
         ArrayList<String> list = bundle.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
         return list == null || list.isEmpty() ? null : list.get(0);
+    }
+
+    /** Recognizer state for the transcript screen: listening, hearing, error or stopped. */
+    private void emitStatus(String state, String message) {
+        JSObject data = new JSObject();
+        data.put("state", state);
+        data.put("message", message == null ? "" : message);
+        notifyListeners("speechStatus", data);
+    }
+
+    /** Korean reason for a recognizer error, so the user sees what failed. */
+    private static String recognitionError(int error) {
+        switch (error) {
+            case SpeechRecognizer.ERROR_NETWORK:
+            case SpeechRecognizer.ERROR_NETWORK_TIMEOUT:
+                return "인터넷 연결이 없어 음성 인식을 할 수 없습니다.";
+            case SpeechRecognizer.ERROR_AUDIO:
+                return "마이크 입력을 음성 인식기가 받지 못했습니다. 이 기기는 녹음과 동시에 받아 적기를 지원하지 않을 수 있습니다.";
+            case SpeechRecognizer.ERROR_RECOGNIZER_BUSY:
+                return "음성 인식기가 다른 작업으로 바쁩니다.";
+            case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS:
+                return "음성 인식 권한이 없습니다.";
+            case SpeechRecognizer.ERROR_SERVER:
+                return "음성 인식 서버가 응답하지 않습니다.";
+            case SpeechRecognizer.ERROR_CLIENT:
+                return "음성 인식 연결에 실패했습니다.";
+            default:
+                return "음성 인식 오류 (" + error + ")";
+        }
     }
 
     private void emitSpeech(String text, boolean isFinal) {

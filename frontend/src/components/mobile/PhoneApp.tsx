@@ -23,6 +23,7 @@ import {
   startNativeSpeech,
   stopNativeRecording,
   type SpeechEvent,
+  type SpeechStatus,
 } from "@/lib/call-recorder";
 import { formatRecorded, formatTotal, signature, uuid } from "@/lib/phone-format";
 import { phoneStore, type PendingRecording } from "@/lib/phone-store";
@@ -65,6 +66,7 @@ function Home() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [micBlocked, setMicBlocked] = useState(false);
+  const [asr, setAsr] = useState<SpeechStatus>({ state: "stopped", message: "" });
 
   const [autoOn, setAutoOn] = useState(false);
   const [autoBusy, setAutoBusy] = useState(false);
@@ -207,15 +209,21 @@ function Home() {
     }
   };
 
-  // Android app: the native speech recognizer.
+  // Android app: the native speech recognizer. Its state (and any error reason) is shown on the 녹취 screen.
   const startNativeTranscript = async () => {
+    await stopSpeechRef.current?.();
+    stopSpeechRef.current = null;
+    setAsr({ state: "listening", message: "듣기 준비 중" });
     try {
-      stopSpeechRef.current = await startNativeSpeech((e: SpeechEvent) => {
-        if (e.final) pushFinal(e.text);
-        else setInterim(e.text);
-      });
+      stopSpeechRef.current = await startNativeSpeech(
+        (e: SpeechEvent) => {
+          if (e.final) pushFinal(e.text);
+          else setInterim(e.text);
+        },
+        (s: SpeechStatus) => setAsr(s),
+      );
     } catch (e) {
-      setNotice(`실시간 받아 적기를 시작하지 못했습니다. 녹음은 계속됩니다. (${errorText(e)})`);
+      setAsr({ state: "error", message: `실시간 받아 적기를 시작하지 못했습니다. 녹음은 계속됩니다. (${errorText(e)})` });
     }
   };
 
@@ -325,6 +333,7 @@ function Home() {
     setRecording(false);
     setInterim("");
     setElapsed(0);
+    setAsr({ state: "stopped", message: "" });
     if (native) {
       const startedAt = startedAtRef.current;
       const lines = toLines(phrasesRef.current);
@@ -546,7 +555,8 @@ function Home() {
       <TranscriptScreen
         open={transcriptOpen}
         onClose={() => setTranscriptOpen(false)}
-        live={{ active: recording, lines: toLines(phrases), interim }}
+        live={{ active: recording, lines: toLines(phrases), interim, status: asr }}
+        onRetry={recording && native ? () => void startNativeTranscript() : undefined}
         sessions={sessions}
       />
     </div>

@@ -16,6 +16,12 @@ export interface SpeechEvent {
   final: boolean;
 }
 
+/** Recognizer state: listening, hearing, error (with a Korean reason) or stopped. */
+export interface SpeechStatus {
+  state: "listening" | "hearing" | "error" | "stopped";
+  message: string;
+}
+
 /** What the native side last did, and whether a call or a recording is using the microphone now. */
 export interface NativeStatus {
   running: boolean;
@@ -44,6 +50,10 @@ interface CallRecorderPlugin {
   addListener(
     eventName: "speechResult",
     listener: (event: SpeechEvent) => void,
+  ): Promise<{ remove: () => Promise<void> }>;
+  addListener(
+    eventName: "speechStatus",
+    listener: (event: SpeechStatus) => void,
   ): Promise<{ remove: () => Promise<void> }>;
   recordStart(): Promise<{ started_ms: number }>;
   recordStop(): Promise<{ name: string }>;
@@ -132,16 +142,22 @@ export async function startNativeRecording(title: string): Promise<number> {
  * Live transcription with the native speech recognizer (Android app). Partial results arrive while speaking;
  * final results when a phrase ends. Returns a function that stops it.
  */
-export async function startNativeSpeech(onEvent: (event: SpeechEvent) => void): Promise<() => Promise<void>> {
-  const handle = await CallRecorder.addListener("speechResult", onEvent);
+export async function startNativeSpeech(
+  onEvent: (event: SpeechEvent) => void,
+  onStatus: (event: SpeechStatus) => void,
+): Promise<() => Promise<void>> {
+  const results = await CallRecorder.addListener("speechResult", onEvent);
+  const statuses = await CallRecorder.addListener("speechStatus", onStatus);
   try {
     await CallRecorder.speechStart();
   } catch (e) {
-    await handle.remove();
+    await results.remove();
+    await statuses.remove();
     throw e;
   }
   return async () => {
-    await handle.remove();
+    await results.remove();
+    await statuses.remove();
     await CallRecorder.speechStop().catch(() => undefined);
   };
 }

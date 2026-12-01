@@ -1,8 +1,9 @@
 "use client";
 
 import { AnimatePresence, motion } from "framer-motion";
-import { ChevronDown, Copy, MessageSquareText, Radio, X } from "lucide-react";
+import { AlertTriangle, ChevronDown, Copy, MessageSquareText, Radio, RotateCw, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { type SpeechStatus } from "@/lib/call-recorder";
 import { formatRecorded } from "@/lib/phone-format";
 import { type TranscriptLine, type TranscriptSession } from "@/lib/transcript-store";
 import { cn } from "@/lib/utils";
@@ -13,16 +14,26 @@ const mmss = (sec: number) => {
 };
 
 /** Full-screen transcript: live lines while recording, and the transcripts of earlier recordings. */
+const STATUS_LABEL: Record<SpeechStatus["state"], string> = {
+  listening: "듣는 중",
+  hearing: "인식 중",
+  error: "오류",
+  stopped: "대기",
+};
+
 export function TranscriptScreen({
   open,
   onClose,
   live,
   sessions,
+  onRetry,
 }: {
   open: boolean;
   onClose: () => void;
-  live: { active: boolean; lines: TranscriptLine[]; interim: string };
+  live: { active: boolean; lines: TranscriptLine[]; interim: string; status: SpeechStatus };
   sessions: TranscriptSession[];
+  /** Shown when recognition failed: restarts it. */
+  onRetry?: () => void;
 }) {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
@@ -93,17 +104,43 @@ export function TranscriptScreen({
               <span
                 className={cn(
                   "flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px]",
-                  live.active ? "bg-rose-500/15 text-rose-200" : "bg-white/[0.05] text-ink-muted",
+                  live.status.state === "error"
+                    ? "bg-amber-400/15 text-amber-200"
+                    : live.active
+                      ? "bg-rose-500/15 text-rose-200"
+                      : "bg-white/[0.05] text-ink-muted",
                 )}
               >
-                <Radio className={cn("h-3 w-3", live.active && "animate-pulse")} />
-                {live.active ? "받아 적는 중" : "대기"}
+                <Radio className={cn("h-3 w-3", live.active && live.status.state !== "error" && "animate-pulse")} />
+                {live.active ? STATUS_LABEL[live.status.state] : "대기"}
               </span>
             </div>
+
+            {live.active && live.status.state === "error" && (
+              <div className="mt-3 flex items-start gap-3 rounded-2xl border border-amber-400/25 bg-amber-400/10 p-3">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-200" />
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs leading-relaxed text-amber-100">{live.status.message}</p>
+                  {onRetry && (
+                    <button
+                      onClick={onRetry}
+                      className="mt-2 flex h-8 items-center gap-1.5 rounded-full border border-amber-300/30 px-3 text-[11px] text-amber-100 transition active:scale-95"
+                    >
+                      <RotateCw className="h-3 w-3" /> 다시 듣기
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
             <div ref={liveRef} className="mt-4 max-h-[38dvh] min-h-[120px] space-y-3 overflow-y-auto pr-1">
               {live.lines.length === 0 && !live.interim ? (
                 <p className="py-8 text-center text-sm text-ink-muted">
-                  {live.active ? "말씀하시면 여기에 실시간으로 나타납니다." : "녹음을 시작하면 실시간으로 받아 적습니다."}
+                  {!live.active
+                    ? "녹음을 시작하면 실시간으로 받아 적습니다."
+                    : live.status.state === "error"
+                      ? "받아 적지 못한 상태입니다. 위의 이유를 확인하세요."
+                      : "말씀하시면 여기에 실시간으로 나타납니다."}
                 </p>
               ) : (
                 <>
