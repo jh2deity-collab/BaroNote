@@ -23,10 +23,32 @@ function readAll(): Record<string, TranscriptSession> {
   }
 }
 
+/**
+ * The recognizer ends a line at every short pause, which reads as broken sentences. Lines that follow each other
+ * within a few seconds are joined into one readable line, up to a sensible length.
+ */
+export function mergeLines(lines: TranscriptLine[]): TranscriptLine[] {
+  const MAX_GAP_SEC = 6;
+  const MAX_CHARS = 110;
+  const out: TranscriptLine[] = [];
+  for (const line of lines) {
+    const text = line.text.trim();
+    if (!text) continue;
+    const last = out.at(-1);
+    if (last && line.at - last.at <= MAX_GAP_SEC && last.text.length + text.length < MAX_CHARS) {
+      out[out.length - 1] = { text: `${last.text} ${text}`, at: last.at };
+    } else {
+      out.push({ text, at: line.at });
+    }
+  }
+  return out;
+}
+
 export function saveTranscript(session: TranscriptSession) {
-  if (session.lines.length === 0) return;
+  const lines = mergeLines(session.lines);
+  if (lines.length === 0) return;
   const all = readAll();
-  all[String(session.startedAt)] = session;
+  all[String(session.startedAt)] = { ...session, lines };
   // Keep the newest sessions only.
   const kept = Object.values(all)
     .sort((a, b) => b.startedAt - a.startedAt)

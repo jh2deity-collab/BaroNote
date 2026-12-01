@@ -36,6 +36,8 @@ import java.util.zip.ZipInputStream;
  */
 final class VoskEngine {
     static final int RATE = 16000;
+    /** Speech starts well above this; removing lower rumble helps the recognizer more than it hurts. */
+    static final double HIGH_PASS_HZ = 80.0;
     static final String MODEL_NAME = "vosk-model-small-ko-0.22";
     static final String MODEL_URL = "https://alphacephei.com/vosk/models/" + MODEL_NAME + ".zip";
     private static final int WAV_HEADER = 44;
@@ -67,6 +69,7 @@ final class VoskEngine {
         Thread thread;
         volatile boolean running = true;
         long dataBytes = 0;
+        AudioDsp.HighPass highPass;
 
         Live(AudioRecord audio, Recognizer recognizer, RandomAccessFile file, Listener listener) {
             this.audio = audio;
@@ -194,6 +197,7 @@ final class VoskEngine {
         file.write(wavHeader(0));
 
         Live live = new Live(audio, recognizer, file, listener);
+        live.highPass = new AudioDsp.HighPass(RATE, HIGH_PASS_HZ);
         audio.startRecording();
         live.thread = new Thread(() -> loop(live), "baronote-live");
         live.thread.start();
@@ -228,6 +232,8 @@ final class VoskEngine {
                 live.file.write(buffer, 0, n);
                 live.dataBytes += n;
                 if (live.recognizer != null) {
+                    // The file keeps the original audio; only the recognizer gets the conditioned signal.
+                    highPassBytes(buffer, n, live.highPass);
                     if (live.recognizer.acceptWaveForm(buffer, n)) {
                         emitFinal(live, live.recognizer.getResult());
                     } else {
@@ -295,11 +301,13 @@ final class VoskEngine {
         try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
             raf.seek(WAV_HEADER);
             long total = Math.max(1, raf.length() - WAV_HEADER);
+            AudioDsp.HighPass hp = new AudioDsp.HighPass(RATE, HIGH_PASS_HZ);
             byte[] buffer = new byte[3200];
             long done = 0;
             int last = -1;
             int n;
             while ((n = raf.read(buffer)) != -1) {
+                highPassBytes(buffer, n, hp);
                 sink.pcm(buffer, n);
                 done += n;
                 int p = (int) (done * 100 / total);
@@ -331,7 +339,8 @@ final class VoskEngine {
         long durationUs = format.containsKey(MediaFormat.KEY_DURATION) ? format.getLong(MediaFormat.KEY_DURATION) : 0;
         int sourceRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE);
         int channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
-        double ratio = (double) sourceRate / RATE;
+        AudioDsp.Resampler resampler = new AudioDsp.Resampler(sourceRate, RATE);
+        AudioDsp.HighPass highPass = new AudioDsp.HighPass(RATE, HIGH_PASS_HZ);
 
         MediaCodec codec = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME));
         codec.configure(format, null, null, 0);
@@ -340,8 +349,6 @@ final class VoskEngine {
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         boolean inputDone = false;
         boolean outputDone = false;
-        float last = 0f; // last source sample of the previous chunk, for seamless resampling
-        double pos = 0.0;
         int lastPercent = -1;
         try {
             while (!outputDone) {
@@ -381,34 +388,45 @@ final class VoskEngine {
                             for (int c = 0; c < channels; c++) sum += samples.get();
                             mono[f] = sum / channels;
                         }
-                        float[] comb = new float[mono.length + 1];
-                        comb[0] = last;
-                        System.arraycopy(mono, 0, comb, 1, mono.length);
-                        short[] resampled = new short[(int) (comb.length / ratio) + 4];
-                        int count = 0;
-                        while (pos + 1 < comb.length) {
-                            int i = (int) pos;
-                            double frac = pos - i;
-                            float v = comb[i] + (float) ((comb[i + 1] - comb[i]) * frac);
-                            resampled[count++] = (short) Math.max(-32768, Math.min(32767, Math.round(v)));
-                            pos += ratio;
-                        }
-                        pos -= (comb.length - 1);
-                        last = mono[mono.length - 1];
-                        byte[] bytes = new byte[count * 2];
-                        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(resampled, 0, count);
-                        sink.pcm(bytes, bytes.length);
+                        emit(resampler.push(mono, mono.length, false), highPass, sink);
                     }
                     codec.releaseOutputBuffer(outIndex, false);
                     if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outputDone = true;
                 }
             }
+            emit(resampler.push(new float[0], 0, true), highPass, sink);
         } finally {
             codec.stop();
             codec.release();
             extractor.release();
         }
         progress.percent(100);
+    }
+
+    /** Removes rumble and DC from 16-bit little-endian PCM in place, before it reaches the recognizer. */
+    private static void highPassBytes(byte[] b, int n, AudioDsp.HighPass hp) {
+        for (int i = 0; i + 1 < n; i += 2) {
+            short s = (short) ((b[i] & 0xff) | (b[i + 1] << 8));
+            int v = clamp(Math.round(hp.process(s)));
+            b[i] = (byte) v;
+            b[i + 1] = (byte) (v >> 8);
+        }
+    }
+
+    /** Converts resampled samples (16-bit scale) to PCM bytes, high-passes them, and passes them to the sink. */
+    private static void emit(float[] samples, AudioDsp.HighPass hp, Sink sink) throws Exception {
+        if (samples.length == 0) return;
+        byte[] bytes = new byte[samples.length * 2];
+        for (int i = 0; i < samples.length; i++) {
+            int v = clamp(Math.round(hp.process(samples[i])));
+            bytes[2 * i] = (byte) v;
+            bytes[2 * i + 1] = (byte) (v >> 8);
+        }
+        sink.pcm(bytes, bytes.length);
+    }
+
+    private static int clamp(int v) {
+        return Math.max(-32768, Math.min(32767, v));
     }
 
     /** 44-byte PCM WAV header for 16 kHz, mono, 16-bit. */
