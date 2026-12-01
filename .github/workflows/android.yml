@@ -1,0 +1,94 @@
+name: Android APK release
+
+# Push a tag like v1.0.0 (or run the workflow with a version) to build the BaroNote Android app
+# and publish the APK on the GitHub Releases page. Users download the APK and install it on their phone.
+on:
+  push:
+    tags: ['v*']
+    branches: [main]
+    paths: ['frontend/**', '.github/workflows/android.yml']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version (e.g. 1.0.0) — creates tag v<version>'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: v
+        run: |
+          if [ -n "${{ github.event.inputs.version }}" ]; then V="${{ github.event.inputs.version }}"
+          elif [ "${GITHUB_REF_TYPE}" = "tag" ]; then V="${GITHUB_REF_NAME#v}"
+          else V="0.0.${GITHUB_RUN_NUMBER}"; fi
+          IFS=. read -r MA MI PA <<< "$V"
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "code=$(( ${MA:-0} * 10000 + ${MI:-0} * 100 + ${PA:-0} ))" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install
+        working-directory: frontend
+        run: npm ci
+
+      - name: Build phone app (static) for Android
+        working-directory: frontend
+        env:
+          APP_TARGET: apk
+        run: npx next build
+
+      - name: Sync Capacitor Android project
+        working-directory: frontend
+        run: npx cap sync android
+
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            {
+              echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/release.keystore"
+              echo "ANDROID_KEYSTORE_PASSWORD=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}"
+              echo "ANDROID_KEY_ALIAS=${{ secrets.ANDROID_KEY_ALIAS }}"
+              echo "ANDROID_KEY_PASSWORD=${{ secrets.ANDROID_KEY_PASSWORD }}"
+            } >> "$GITHUB_ENV"
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set — the APK is signed with the debug key."
+          fi
+
+      - name: Build APK
+        working-directory: frontend/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease \
+            -PappVersionCode=${{ steps.v.outputs.code }} \
+            -PappVersionName=${{ steps.v.outputs.version }}
+          cp app/build/outputs/apk/release/app-release*.apk "$RUNNER_TEMP/BaroNote-${{ steps.v.outputs.version }}.apk"
+
+      - name: Publish to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.v.outputs.version }}
+        run: |
+          APK="$RUNNER_TEMP/BaroNote-${{ steps.v.outputs.version }}.apk"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "BaroNote $TAG" \
+              --notes "Android 설치 파일(APK)입니다. 휴대폰에서 다운로드해 설치하세요. 처음 설치할 때는 '출처를 알 수 없는 앱 허용'이 필요합니다."
+          fi
+          gh release upload "$TAG" "$APK" --clobber

@@ -86,6 +86,20 @@ BaroNote 휴대폰 화면은 설치 파일 없이 **홈 화면 앱**으로 설�
 - 설치와 마이크 사용에는 HTTPS가 필요합니다. 로컬 실행은 자체 서명 인증서를 쓰므로, 브라우저가 설치를 제안하지 않을 수 있습니다. 이 경우 휴대폰이 신뢰하는 인증서(또는 HTTPS 터널)를 쓰면 설치 안내가 나타납니다.
 - 설치 후에는 앱 아이콘이 홈 화면에 생기며, 오프라인에서도 앱 화면이 열립니다. 녹음은 기기에 저장되었다가 연결되면 올라갑니다.
 
+## Android 앱 설치 (APK, Board Masters와 같은 방식)
+
+`.github/workflows/android.yml`이 Android 앱(APK)을 빌드해 **GitHub Releases**에 올립니다.
+
+1. https://github.com/jh2deity-collab/BaroNote/releases 에서 최신 `BaroNote-<버전>.apk`를 휴대폰에서 내려받습니다.
+2. 파일을 열어 설치합니다. 처음에는 **출처를 알 수 없는 앱 설치 허용**을 한 번 켜야 합니다.
+3. 앱을 열고 **서버 주소**(HTTPS)와 6자리 연결 코드를 입력합니다. 서버 연결 방법은 아래 Pages 항목과 같습니다.
+
+**릴리스 만들기**
+- 버전 태그를 push하면 자동으로 빌드·게시됩니다: `git tag v1.0.0 && git push origin v1.0.0`
+- 또는 Actions에서 **Android APK release → Run workflow**에 버전(예: `1.0.0`)을 입력하세요.
+
+**서명 키 (선택)**: 저장소 Secrets에 `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`를 등록하면 정식 키로 서명합니다. 없으면 디버그 키로 서명되며, 설치와 테스트는 가능하지만 업데이트 배포에는 정식 키를 권장합니다. 키 파일은 저장소에 올리지 마세요.
+
 ## GitHub Pages 배포 (휴대폰 앱 설치 페이지)
 
 `main` 브랜치에 push하면 `.github/workflows/pages.yml`이 휴대폰 앱과 설치 안내 페이지를 GitHub Pages에 배포합니다.

@@ -20,3 +20,11 @@ logs/
 
 # GitHub Pages export (built by CI)
 frontend/out/
+
+# Android signing material (never commit)
+*.keystore
+*.jks
+*.p12
+
+# Web assets copied into the Android project by `cap sync` (rebuilt in CI)
+frontend/android/app/src/main/assets/

@@ -18,7 +18,11 @@ class Settings(BaseSettings):
         validation_alias="BARONOTE_DATABASE_URL",
     )
     upload_dir: Path = BACKEND_DIR / "uploads"
-    cors_origins: list[str] = ["http://localhost:3000", "https://jh2deity-collab.github.io"]
+    cors_origins: list[str] = [
+        "http://localhost:3000",
+        "https://jh2deity-collab.github.io",  # phone app on GitHub Pages
+        "https://localhost",  # phone app inside the Android (Capacitor) WebView
+    ]
     # Any localhost / 127.0.0.1 port is allowed in dev, so http://127.0.0.1:3000 works too.
     cors_origin_regex: str = r"https?://(localhost|127\.0\.0\.1)(:\d+)?"
 
