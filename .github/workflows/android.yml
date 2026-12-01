@@ -101,4 +101,6 @@ jobs:
           fi
           # Also publish under a fixed name so the install page's "latest APK" link always works.
           cp "$APK" "$RUNNER_TEMP/BaroNote.apk"
-          gh release upload "$TAG" "$APK" "$RUNNER_TEMP/BaroNote.apk" --clobber
+          # SHA-256 checksum next to it, so the install page can show how to verify the download.
+          (cd "$RUNNER_TEMP" && sha256sum BaroNote.apk > BaroNote.apk.sha256)
+          gh release upload "$TAG" "$APK" "$RUNNER_TEMP/BaroNote.apk" "$RUNNER_TEMP/BaroNote.apk.sha256" --clobber
