@@ -12,6 +12,8 @@ interface NativeCallFile {
 }
 
 interface CallRecorderPlugin {
+  requestMicrophone(): Promise<{ granted: boolean }>;
+  openSettings(): Promise<void>;
   requestPermissions(): Promise<{ microphone: string; phone: string; notifications: string }>;
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -26,6 +28,21 @@ const FLAG = "baronote.autoCall";
 
 export const isNativeApp = () => Capacitor.isNativePlatform();
 export const autoCallWanted = () => typeof window !== "undefined" && window.localStorage.getItem(FLAG) === "1";
+
+/**
+ * Microphone permission for the phone recorder. The browser engine inside the Android app cannot show this
+ * prompt itself, so the app asks natively first; the browser recording then runs without a block.
+ */
+export async function ensureMicrophone(): Promise<"granted" | "denied" | "web"> {
+  if (!isNativeApp()) return "web";
+  const { granted } = await CallRecorder.requestMicrophone();
+  return granted ? "granted" : "denied";
+}
+
+/** Opens this app's permission settings (used when the microphone was denied for good). */
+export async function openAppSettings(): Promise<void> {
+  if (isNativeApp()) await CallRecorder.openSettings();
+}
 
 /** Ask for permissions, then start listening for calls. Returns false if the user did not allow everything. */
 export async function enableAutoCall(): Promise<boolean> {

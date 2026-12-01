@@ -11,9 +11,11 @@ import { MainMenu, type MenuTarget } from "@/components/mobile/MainMenu";
 import {
   autoCallWanted,
   disableAutoCall,
+  ensureMicrophone,
   enableAutoCall,
   importCallRecordings,
   isNativeApp,
+  openAppSettings,
   resumeAutoCall,
 } from "@/lib/call-recorder";
 import { formatRecorded, formatTotal, signature, uuid } from "@/lib/phone-format";
@@ -51,6 +53,7 @@ function Home() {
   const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
   const [library, setLibrary] = useState<PendingRecording[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [micBlocked, setMicBlocked] = useState(false);
   const [liveText, setLiveText] = useState<boolean | null>(null);
 
   const [autoOn, setAutoOn] = useState(false);
@@ -80,6 +83,10 @@ function Home() {
     setLiveText(getRecognitionCtor() !== null);
     setAutoOn(autoCallWanted());
     void resumeAutoCall().catch(() => undefined);
+    // Ask for the microphone as soon as the app opens, so the first tap on record just works.
+    void ensureMicrophone()
+      .then((r) => setMicBlocked(r === "denied"))
+      .catch(() => undefined);
     const pull = () => void importCallRecordings().catch(() => 0).then(() => refreshLibrary());
     pull();
     const timer = window.setInterval(pull, 15000);
@@ -170,14 +177,24 @@ function Home() {
 
   const start = async () => {
     setError(null);
+    setMicBlocked(false);
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
       return setError("이 기기에서는 마이크를 사용할 수 없습니다. HTTPS 주소 또는 앱으로 여세요.");
     }
+    // Created inside the tap, so the browser allows the audio graph to run.
+    const ctx = new AudioContext();
+    ctxRef.current = ctx;
+    void ctx.resume().catch(() => undefined);
     try {
+      // In the Android app this shows the system permission prompt; recording continues right after "허용".
+      if ((await ensureMicrophone()) === "denied") {
+        setMicBlocked(true);
+        void ctx.close().catch(() => undefined);
+        ctxRef.current = null;
+        return setError("마이크 권한이 꺼져 있습니다. 허용하면 바로 녹음을 시작할 수 있습니다.");
+      }
       const mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
       micRef.current = mic;
-      const ctx = new AudioContext();
-      ctxRef.current = ctx;
       const node = ctx.createAnalyser();
       node.fftSize = 512;
       ctx.createMediaStreamSource(mic).connect(node);
@@ -207,11 +224,9 @@ function Home() {
     } catch (e) {
       runningRef.current = false;
       micRef.current?.getTracks().forEach((t) => t.stop());
-      setError(
-        e instanceof DOMException && (e.name === "NotAllowedError" || e.name === "SecurityError")
-          ? "마이크 권한이 차단되었습니다. 브라우저 설정에서 마이크를 허용하세요."
-          : `녹음을 시작할 수 없습니다: ${errorText(e)}`,
-      );
+      const denied = e instanceof DOMException && (e.name === "NotAllowedError" || e.name === "SecurityError");
+      if (denied) setMicBlocked(true);
+      setError(denied ? "마이크 권한이 꺼져 있습니다. 허용하면 바로 녹음을 시작할 수 있습니다." : `녹음을 시작할 수 없습니다: ${errorText(e)}`);
     }
   };
 
@@ -366,7 +381,19 @@ function Home() {
       </div>
       {autoError && <p className="rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-center text-xs text-red-200">{autoError}</p>}
 
-      {error && <p className="rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-center text-xs text-red-200">{error}</p>}
+      {error && (
+        <div className="space-y-2 rounded-2xl border border-red-500/30 bg-red-500/10 p-3 text-center">
+          <p className="text-xs text-red-200">{error}</p>
+          {micBlocked && native && (
+            <button
+              onClick={() => void openAppSettings()}
+              className="h-9 rounded-full border border-red-300/30 px-4 text-xs font-medium text-red-100 transition active:scale-95"
+            >
+              설정에서 마이크 허용하기
+            </button>
+          )}
+        </div>
+      )}
 
       {(recording || phrases.length > 0 || interim) && (
         <section className="w-full rounded-2xl border border-white/[0.06] bg-surface/60 p-4 backdrop-blur-sm">

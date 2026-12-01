@@ -2,7 +2,9 @@ package com.snpe.baronote.callrec;
 
 import android.Manifest;
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Build;
+import android.provider.Settings;
 import android.util.Base64;
 
 import androidx.core.content.ContextCompat;
@@ -63,6 +65,35 @@ public class CallRecorderPlugin extends Plugin {
         result.put("phone", state("phone"));
         result.put("notifications", state("notifications"));
         call.resolve(result);
+    }
+
+    /** Ask only for the microphone (the phone app's own recording). Resolves with { granted }. */
+    @PluginMethod
+    public void requestMicrophone(PluginCall call) {
+        if (getPermissionState("microphone") == PermissionState.GRANTED) {
+            JSObject result = new JSObject();
+            result.put("granted", true);
+            call.resolve(result);
+            return;
+        }
+        requestPermissionForAlias("microphone", call, "microphoneCallback");
+    }
+
+    @PermissionCallback
+    private void microphoneCallback(PluginCall call) {
+        JSObject result = new JSObject();
+        result.put("granted", getPermissionState("microphone") == PermissionState.GRANTED);
+        call.resolve(result);
+    }
+
+    /** Opens this app's settings page, for when the microphone was denied for good. */
+    @PluginMethod
+    public void openSettings(PluginCall call) {
+        Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", getContext().getPackageName(), null));
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        getContext().startActivity(intent);
+        call.resolve();
     }
 
     @PluginMethod
