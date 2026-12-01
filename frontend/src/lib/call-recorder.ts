@@ -12,6 +12,8 @@ interface NativeCallFile {
 }
 
 interface CallRecorderPlugin {
+  recordStart(): Promise<{ started_ms: number }>;
+  recordStop(): Promise<{ name: string }>;
   requestMicrophone(): Promise<{ granted: boolean }>;
   openSettings(): Promise<void>;
   requestPermissions(): Promise<{ microphone: string; phone: string; notifications: string }>;
@@ -65,19 +67,54 @@ export async function resumeAutoCall(): Promise<void> {
   if (state && state.permitted && !state.running) await CallRecorder.start().catch(() => undefined);
 }
 
-/** Move finished call recordings into the phone library. Returns how many were imported. */
+const TITLES_KEY = "baronote.recTitles";
+
+function saveTitle(startedMs: number, title: string) {
+  const map = JSON.parse(window.localStorage.getItem(TITLES_KEY) ?? "{}") as Record<string, string>;
+  map[String(startedMs)] = title;
+  window.localStorage.setItem(TITLES_KEY, JSON.stringify(map));
+}
+
+function takeTitle(startedMs: number): string | undefined {
+  const map = JSON.parse(window.localStorage.getItem(TITLES_KEY) ?? "{}") as Record<string, string>;
+  const title = map[String(startedMs)];
+  if (title !== undefined) {
+    delete map[String(startedMs)];
+    window.localStorage.setItem(TITLES_KEY, JSON.stringify(map));
+  }
+  return title;
+}
+
+/**
+ * Manual recording with the native recorder (Android app). The WebView's MediaRecorder is not available on
+ * every Android WebView, so the app records natively and the file lands in the same library.
+ */
+export async function startNativeRecording(title: string): Promise<number> {
+  const { started_ms } = await CallRecorder.recordStart();
+  if (title) saveTitle(started_ms, title);
+  return started_ms;
+}
+
+export async function stopNativeRecording(): Promise<void> {
+  await CallRecorder.recordStop();
+  await importCallRecordings();
+}
+
+/** Move finished recordings (automatic call and manual) into the phone library. Returns how many were imported. */
 export async function importCallRecordings(): Promise<number> {
   if (!isNativeApp()) return 0;
   const { files } = await CallRecorder.list();
   let imported = 0;
   for (const file of files) {
-    const clientRef = `call-${file.name}`;
+    const clientRef = file.name;
+    const isCall = file.name.startsWith("call-");
     if (!(await phoneStore.get(clientRef))) {
       const { base64 } = await CallRecorder.read({ name: file.name });
       const recordedAt = new Date(file.started_ms).toISOString();
+      const title = takeTitle(file.started_ms) ?? `${isCall ? "통화 녹음" : "이동 녹음"} ${formatRecorded(recordedAt)}`;
       const item: PendingRecording = {
         client_ref: clientRef,
-        title: `통화 녹음 ${formatRecorded(recordedAt)}`,
+        title,
         recorded_at: recordedAt,
         duration_sec: Math.round(file.duration_ms / 100) / 10,
         filename: "call.m4a",

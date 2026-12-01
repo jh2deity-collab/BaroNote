@@ -2,6 +2,7 @@ package com.snpe.baronote.callrec;
 
 import android.Manifest;
 import android.content.Intent;
+import android.media.MediaRecorder;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
@@ -38,7 +39,90 @@ import java.util.regex.Pattern;
         }
 )
 public class CallRecorderPlugin extends Plugin {
-    private static final Pattern FILE_NAME = Pattern.compile("call-(\\d+)-(\\d+)\\.m4a");
+    // call-<startMs>-<durationMs>.m4a: an automatic call recording. rec-<...>.m4a: a manual recording.
+    private static final Pattern FILE_NAME = Pattern.compile("(call|rec)-(\\d+)-(\\d+)\\.m4a");
+
+    // The manual recording in progress (one at a time). Native, so it does not depend on the WebView.
+    private static MediaRecorder manualRecorder;
+    private static File manualFile;
+    private static long manualStartedAt;
+
+    /** Start a manual recording with the native recorder. Resolves with { started_ms }. */
+    @PluginMethod
+    public void recordStart(PluginCall call) {
+        if (!state("microphone").equals("granted")) {
+            call.reject("마이크 권한이 꺼져 있습니다.");
+            return;
+        }
+        if (manualRecorder != null) {
+            call.reject("이미 녹음 중입니다.");
+            return;
+        }
+        long startedAt = System.currentTimeMillis();
+        File file = new File(CallRecordingService.callsDir(getContext()), "pending-rec-" + startedAt + ".tmp");
+        MediaRecorder recorder = new MediaRecorder();
+        try {
+            recorder.setAudioSource(MediaRecorder.AudioSource.MIC);
+            recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+            recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+            recorder.setAudioSamplingRate(44100);
+            recorder.setAudioEncodingBitRate(64000);
+            recorder.setOutputFile(file.getAbsolutePath());
+            recorder.prepare();
+            recorder.start();
+        } catch (Exception e) {
+            recorder.release();
+            //noinspection ResultOfMethodCallIgnored
+            file.delete();
+            call.reject("녹음을 시작하지 못했습니다: " + e.getMessage());
+            return;
+        }
+        manualRecorder = recorder;
+        manualFile = file;
+        manualStartedAt = startedAt;
+        JSObject result = new JSObject();
+        result.put("started_ms", startedAt);
+        call.resolve(result);
+    }
+
+    /** Stop the manual recording and save it to the library folder. Resolves with { name }. */
+    @PluginMethod
+    public void recordStop(PluginCall call) {
+        if (manualRecorder == null) {
+            call.reject("진행 중인 녹음이 없습니다.");
+            return;
+        }
+        long durationMs = System.currentTimeMillis() - manualStartedAt;
+        boolean stopped = true;
+        try {
+            manualRecorder.stop();
+        } catch (RuntimeException tooShort) {
+            stopped = false;
+        }
+        manualRecorder.release();
+        manualRecorder = null;
+        File file = manualFile;
+        manualFile = null;
+        if (!stopped || file == null || file.length() == 0) {
+            if (file != null) {
+                //noinspection ResultOfMethodCallIgnored
+                file.delete();
+            }
+            call.reject("녹음이 너무 짧아 저장하지 못했습니다.");
+            return;
+        }
+        String name = "rec-" + manualStartedAt + "-" + durationMs + ".m4a";
+        File done = new File(CallRecordingService.callsDir(getContext()), name);
+        if (!file.renameTo(done)) {
+            //noinspection ResultOfMethodCallIgnored
+            file.delete();
+            call.reject("녹음 파일을 저장하지 못했습니다.");
+            return;
+        }
+        JSObject result = new JSObject();
+        result.put("name", name);
+        call.resolve(result);
+    }
 
     @PluginMethod
     public void requestPermissions(PluginCall call) {
@@ -136,8 +220,8 @@ public class CallRecorderPlugin extends Plugin {
                 if (!m.matches()) continue;
                 JSObject item = new JSObject();
                 item.put("name", file.getName());
-                item.put("started_ms", Long.parseLong(m.group(1)));
-                item.put("duration_ms", Long.parseLong(m.group(2)));
+                item.put("started_ms", Long.parseLong(m.group(2)));
+                item.put("duration_ms", Long.parseLong(m.group(3)));
                 files.put(item);
             }
         }

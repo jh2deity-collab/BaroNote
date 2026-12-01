@@ -17,6 +17,8 @@ import {
   isNativeApp,
   openAppSettings,
   resumeAutoCall,
+  startNativeRecording,
+  stopNativeRecording,
 } from "@/lib/call-recorder";
 import { formatRecorded, formatTotal, signature, uuid } from "@/lib/phone-format";
 import { phoneStore, type PendingRecording } from "@/lib/phone-store";
@@ -175,9 +177,30 @@ function Home() {
     }
   };
 
+  // Android app: record with the native recorder (no dependency on the WebView's MediaRecorder).
+  const startNative = async () => {
+    if ((await ensureMicrophone()) === "denied") {
+      setMicBlocked(true);
+      return setError("마이크 권한이 꺼져 있습니다. 허용하면 바로 녹음을 시작할 수 있습니다.");
+    }
+    try {
+      const startedMs = await startNativeRecording(title.trim());
+      startedAtRef.current = startedMs;
+      runningRef.current = true;
+      setElapsed(0);
+      setRecording(true);
+    } catch (e) {
+      setError(`녹음을 시작할 수 없습니다: ${errorText(e)}`);
+    }
+  };
+
   const start = async () => {
     setError(null);
     setMicBlocked(false);
+    if (native) return startNative();
+    if (typeof MediaRecorder === "undefined") {
+      return setError("이 화면은 녹음을 지원하지 않습니다. BaroNote 앱에서 이용해 주세요.");
+    }
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
       return setError("이 기기에서는 마이크를 사용할 수 없습니다. HTTPS 주소 또는 앱으로 여세요.");
     }
@@ -261,6 +284,12 @@ function Home() {
   const stop = () => {
     runningRef.current = false;
     setRecording(false);
+    if (native) {
+      stopNativeRecording()
+        .then(refreshLibrary)
+        .catch((e) => setError(`녹음을 저장하지 못했습니다: ${errorText(e)}`));
+      return;
+    }
     setInterim("");
     recogRef.current?.stop();
     recorderRef.current?.stop();
