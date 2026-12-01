@@ -11,8 +11,8 @@ import { Toaster } from "./Toaster";
 export function AppShell({ children }: { children: ReactNode }) {
   const [searchOpen, setSearchOpen] = useState(false);
   const pathname = usePathname();
-  // The phone app is a full-screen, standalone surface: no desktop sidebar.
-  const fullScreen = pathname.startsWith("/mobile");
+  // The phone app and its install guide are full-screen surfaces: no desktop sidebar.
+  const fullScreen = pathname.startsWith("/mobile") || pathname.startsWith("/install");
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

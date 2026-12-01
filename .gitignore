@@ -17,3 +17,6 @@ logs/
 
 # TypeScript incremental build cache
 *.tsbuildinfo
+
+# GitHub Pages export (built by CI)
+frontend/out/

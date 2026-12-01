@@ -11,7 +11,7 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
-  manifest: "/manifest.webmanifest",
+  manifest: `${process.env.NEXT_PUBLIC_BASE_PATH ?? ""}/manifest.webmanifest`,
   appleWebApp: { capable: true, title: "BaroNote", statusBarStyle: "black-translucent" },
   title: "BaroNote — 통화·회의 인텔리전스",
   description: "통화와 회의를 기록하고, 요약하고, 일정과 할 일로 바꿉니다.",

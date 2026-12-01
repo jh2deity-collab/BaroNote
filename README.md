@@ -86,6 +86,23 @@ BaroNote 휴대폰 화면은 설치 파일 없이 **홈 화면 앱**으로 설�
 - 설치와 마이크 사용에는 HTTPS가 필요합니다. 로컬 실행은 자체 서명 인증서를 쓰므로, 브라우저가 설치를 제안하지 않을 수 있습니다. 이 경우 휴대폰이 신뢰하는 인증서(또는 HTTPS 터널)를 쓰면 설치 안내가 나타납니다.
 - 설치 후에는 앱 아이콘이 홈 화면에 생기며, 오프라인에서도 앱 화면이 열립니다. 녹음은 기기에 저장되었다가 연결되면 올라갑니다.
 
+## GitHub Pages 배포 (휴대폰 앱 설치 페이지)
+
+`main` 브랜치에 push하면 `.github/workflows/pages.yml`이 휴대폰 앱과 설치 안내 페이지를 GitHub Pages에 배포합니다.
+
+- 설치 안내: https://jh2deity-collab.github.io/BaroNote/install/
+- 휴대폰 앱: https://jh2deity-collab.github.io/BaroNote/mobile/
+
+**처음 한 번 설정**: 저장소 **Settings → Pages → Build and deployment → Source** 를 **GitHub Actions** 로 선택하세요.
+
+Pages는 정적 호스팅이라 녹음 저장과 분석은 하지 않습니다. 휴대폰 앱은 **사용자의 BaroNote 서버**에 연결합니다.
+
+1. 서버(`BaroNote-Mobile.vbs` 또는 `backend/`)를 실행합니다.
+2. 서버를 HTTPS 주소로 공개합니다(예: Cloudflare Tunnel). 휴대폰 브라우저가 신뢰하는 인증서가 필요합니다.
+3. 휴대폰 앱 첫 화면의 **서버 주소**에 그 HTTPS 주소를 입력하고, 데스크톱에 표시된 6자리 연결 코드를 입력합니다.
+
+서버는 `https://jh2deity-collab.github.io` 출처의 요청을 허용합니다(`backend/app/config.py`의 `cors_origins`).
+
 ## 키 없이 사용하기 (오프라인 모드)
 
 키가 없어도 앱의 전체 흐름을 쓸 수 있습니다. 세 가지 경로가 각각 실제로 동작합니다.

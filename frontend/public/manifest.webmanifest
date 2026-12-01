@@ -1,17 +1,19 @@
 {
-  "name": "BaroNote",
+  "id": "./",
+  "name": "BaroNote — 통화·회의 인텔리전스",
   "short_name": "BaroNote",
   "description": "이동 중 녹음이 데스크톱 BaroNote에 자동으로 올라갑니다.",
-  "start_url": "/mobile",
-  "scope": "/",
+  "lang": "ko",
+  "start_url": "./mobile/",
+  "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#1E1B4B",
+  "background_color": "#09090B",
   "theme_color": "#6366F1",
   "icons": [
-    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
-    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
-    { "src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
-    { "src": "/brand.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+    { "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "./icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "./icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "./brand.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
   ]
 }

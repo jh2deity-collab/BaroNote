@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
 
 export default function Home() {
-  redirect("/live");
+  redirect(process.env.NEXT_PUBLIC_PAGES === "1" ? "/install" : "/live");
 }

@@ -4,7 +4,7 @@
 // Sync: recordings in phone-store are uploaded one at a time whenever the phone is online. Failures are
 // retried with a growing delay; an uploaded recording is removed from the queue only after the server accepts it.
 
-import { API_BASE } from "./api";
+import { getApiBase } from "./api";
 import { phoneStore, type PendingRecording } from "./phone-store";
 
 const KEY = "baronote.device";
@@ -35,7 +35,7 @@ async function call<T>(path: string, init: RequestInit = {}, token?: string): Pr
   if (token) headers.set("Authorization", `Bearer ${token}`);
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}${path}`, { ...init, headers, cache: "no-store" });
+    res = await fetch(`${getApiBase()}${path}`, { ...init, headers, cache: "no-store" });
   } catch {
     throw new Error("NETWORK");
   }

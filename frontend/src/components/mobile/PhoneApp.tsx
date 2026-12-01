@@ -4,6 +4,7 @@ import { motion } from "framer-motion";
 import { CheckCircle2, CloudOff, Link2, Loader2, LogOut, Mic, RefreshCw, Square, UploadCloud } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Waveform } from "@/components/Waveform";
+import { PAGES_BUILD, getServerAddress, setServerAddress } from "@/lib/api";
 import { InstallPrompt } from "@/components/mobile/InstallPrompt";
 import { getRecognitionCtor, recognitionErrorMessage, type RecognitionEvent, type SpeechRecognitionLike } from "@/lib/speech";
 import { flushQueue, forgetDevice, loadDevice, pair, startSync, subscribeSync, type PairedDevice, type SyncState } from "@/lib/device";
@@ -37,6 +38,7 @@ function errorText(e: unknown) {
 function PairScreen({ onPaired }: { onPaired: (d: PairedDevice) => void }) {
   const [code, setCode] = useState("");
   const [name, setName] = useState(DEFAULT_NAME);
+  const [server, setServer] = useState(getServerAddress);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -47,6 +49,10 @@ function PairScreen({ onPaired }: { onPaired: (d: PairedDevice) => void }) {
 
   const submit = async () => {
     setError(null);
+    if (PAGES_BUILD) {
+      if (!/^https:\/\/\S+$/.test(server.trim())) return setError("서버 주소는 https:// 로 시작해야 합니다.");
+      setServerAddress(server);
+    }
     if (!/^\d{6}$/.test(code)) return setError("6자리 숫자 코드를 입력하세요.");
     setBusy(true);
     try {
@@ -72,6 +78,19 @@ function PairScreen({ onPaired }: { onPaired: (d: PairedDevice) => void }) {
         </div>
 
         <div className="space-y-4">
+          {PAGES_BUILD && (
+            <label className="block">
+              <span className="text-xs text-ink-muted">서버 주소 (HTTPS)</span>
+              <input
+                inputMode="url"
+                autoComplete="url"
+                value={server}
+                onChange={(e) => setServer(e.target.value)}
+                placeholder="https://내-서버-주소"
+                className="mt-2 h-12 w-full rounded-xl border border-line bg-surface px-4 text-sm text-ink placeholder:text-ink-muted/50 focus:border-accent-cyan/60 focus:outline-none"
+              />
+            </label>
+          )}
           <label className="block">
             <span className="text-xs text-ink-muted">연결 코드</span>
             <input
@@ -460,7 +479,7 @@ export function PhoneApp() {
   useEffect(() => {
     setDevice(loadDevice());
     if ("serviceWorker" in navigator) {
-      navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+      navigator.serviceWorker.register(`${process.env.NEXT_PUBLIC_BASE_PATH ?? ""}/sw.js`).catch(() => undefined);
     }
   }, []);
 
