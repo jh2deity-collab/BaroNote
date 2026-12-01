@@ -11,6 +11,8 @@ export interface PendingRecording {
   transcript: { speaker_name: string; start_sec: number; end_sec: number; text: string }[];
   attempts: number;
   last_error: string | null;
+  /** Set once the desktop server has accepted the recording. Recordings stay on the phone either way. */
+  uploaded_at?: string | null;
 }
 
 const DB_NAME = "baronote-phone";
@@ -45,6 +47,6 @@ export const phoneStore = {
   get: (clientRef: string) => tx<PendingRecording | undefined>("readonly", (s) => s.get(clientRef)),
   all: async () => {
     const items = await tx<PendingRecording[]>("readonly", (s) => s.getAll());
-    return items.sort((a, b) => a.recorded_at.localeCompare(b.recorded_at));
+    return items.sort((a, b) => b.recorded_at.localeCompare(a.recorded_at));
   },
 };

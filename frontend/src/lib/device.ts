@@ -100,6 +100,8 @@ export function subscribeSync(listener: Listener): () => void {
   return () => listeners.delete(listener);
 }
 
+const isPending = (item: PendingRecording) => !item.uploaded_at;
+
 /** Try to upload everything waiting. Safe to call often; only one run happens at a time. */
 export async function flushQueue(): Promise<void> {
   const device = loadDevice();
@@ -107,10 +109,11 @@ export async function flushQueue(): Promise<void> {
   running = true;
   publish({ syncing: true });
   try {
-    for (const item of await phoneStore.all()) {
+    for (const item of (await phoneStore.all()).filter(isPending).reverse()) {
       try {
         await uploadRecording(device, item);
-        await phoneStore.remove(item.client_ref);
+        // Keep the recording on the phone (library); just mark it as sent.
+        await phoneStore.put({ ...item, uploaded_at: new Date().toISOString(), last_error: null });
         publish({ lastError: null });
       } catch (e) {
         const message = e instanceof Error ? e.message : String(e);
@@ -126,7 +129,7 @@ export async function flushQueue(): Promise<void> {
     }
   } finally {
     running = false;
-    publish({ syncing: false, pending: (await phoneStore.all()).length });
+    publish({ syncing: false, pending: (await phoneStore.all()).filter(isPending).length });
     scheduleNext();
   }
 }
@@ -140,7 +143,7 @@ function scheduleNext() {
 
 /** Start background sync: on reconnect, periodically, and whenever the page becomes visible. */
 export function startSync(): () => void {
-  const refreshCount = async () => publish({ pending: (await phoneStore.all()).length });
+  const refreshCount = async () => publish({ pending: (await phoneStore.all()).filter(isPending).length });
   const onOnline = () => {
     publish({ online: true });
     void flushQueue();
