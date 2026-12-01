@@ -82,6 +82,8 @@ jobs:
           cp app/build/outputs/apk/release/app-release*.apk "$RUNNER_TEMP/BaroNote-${{ steps.v.outputs.version }}.apk"
 
       - name: Publish to GitHub Releases
+        # Only tags and manual runs publish. A plain push to main just proves the APK builds.
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: v${{ steps.v.outputs.version }}
