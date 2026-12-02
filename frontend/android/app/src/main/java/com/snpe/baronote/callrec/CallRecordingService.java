@@ -10,8 +10,12 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
+import android.media.AudioFormat;
+import android.media.AudioManager;
+import android.media.AudioRecord;
 import android.media.MediaRecorder;
 import android.os.Build;
 import android.os.IBinder;
@@ -21,13 +25,16 @@ import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.RandomAccessFile;
 
 /**
  * Keeps the app listening for phone calls while auto-recording is on.
  *
- * When a call is answered (OFFHOOK) it records the microphone; when the call ends (IDLE) it saves the file as
- * calls/call-<startMs>-<durationMs>.m4a. Every step is written to a small status log so the app can show why a
- * recording did not happen (for example, the device refusing the microphone during a call).
+ * When a call is answered (OFFHOOK) it captures the microphone to a WAV file; when the call ends (IDLE) it keeps the
+ * file only if sound was actually captured. Silent captures are discarded and the reason is logged, so the user is
+ * never told a silent recording was saved. The speakerphone is switched on for the call (when enabled) so the other
+ * party's voice reaches the microphone, and it is restored afterwards.
  */
 public class CallRecordingService extends Service {
     static final String ACTION_START = "com.snpe.baronote.callrec.START";
@@ -35,8 +42,15 @@ public class CallRecordingService extends Service {
 
     private static final String CHANNEL_ID = "auto-call";
     private static final int NOTIFICATION_ID = 4107;
-    /** Microphone sources to try, in order. Some devices refuse one source during a call and accept another. */
-    private static final int[] SOURCES = {MediaRecorder.AudioSource.VOICE_COMMUNICATION, MediaRecorder.AudioSource.MIC};
+    private static final int RATE = 16000;
+    private static final int CHUNK = 3200;              // 100 ms at 16 kHz, 16-bit mono
+    private static final int WAV_HEADER = 44;
+    /** Below this RMS (full scale 1.0) the capture is treated as silence (about -54 dBFS). */
+    private static final double SILENT_RMS = 0.002;
+    /** Seconds of silence during a call before the user is told the microphone is not picking up the call. */
+    private static final long WARN_AFTER_MS = 15000;
+    static final String PREFS = "baronote.callrec";
+    static final String PREF_SPEAKER = "speakerAssist";
 
     private static volatile boolean running = false;
     private static volatile boolean recordingCall = false;
@@ -44,9 +58,18 @@ public class CallRecordingService extends Service {
     private static volatile String lastError = "";
     private static volatile long lastAt = 0;
 
-    private MediaRecorder recorder;
+    private AudioRecord audio;
+    private Thread capture;
+    private volatile boolean capturing;
+    private final Object fileLock = new Object();
+    private RandomAccessFile file;
     private File currentFile;
     private long startedAt;
+    private long dataBytes;
+    private double peakRms;
+    private long lastLoudAt;
+    private boolean warned;
+    private boolean speakerChanged;
     private boolean receiverRegistered = false;
 
     static boolean isRunning() {
@@ -81,10 +104,6 @@ public class CallRecordingService extends Service {
         //noinspection ResultOfMethodCallIgnored
         dir.mkdirs();
         return dir;
-    }
-
-    static String sourceName(int source) {
-        return source == MediaRecorder.AudioSource.VOICE_COMMUNICATION ? "통화 음성" : "마이크";
     }
 
     private final BroadcastReceiver phoneStateReceiver = new BroadcastReceiver() {
@@ -138,16 +157,16 @@ public class CallRecordingService extends Service {
             }
             receiverRegistered = false;
         }
-        releaseRecorder();
+        stopCapture(false);
         running = false;
         log("통화 감지 종료", null);
         super.onDestroy();
     }
 
     private synchronized void beginRecording() {
-        // A recorder left over from an earlier call would keep the microphone busy. Release it first.
-        if (recorder != null) {
-            releaseRecorder();
+        // A capture left over from an earlier call would keep the microphone busy. Stop it first.
+        if (capturing) {
+            stopCapture(false);
             log("이전 녹음 정리", null);
         }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -155,77 +174,174 @@ public class CallRecordingService extends Service {
             return;
         }
         startedAt = System.currentTimeMillis();
+        int min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
         String error = "";
-        for (int source : SOURCES) {
-            File file = new File(callsDir(this), "pending-" + startedAt + ".tmp");
-            MediaRecorder r = new MediaRecorder();
+        // MIC has no echo cancellation: with the speakerphone on, echo cancellation would erase the other party.
+        for (int source : new int[]{MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.VOICE_RECOGNITION}) {
+            AudioRecord candidate = new AudioRecord(source, RATE, AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT, Math.max(min, 8192));
+            if (candidate.getState() != AudioRecord.STATE_INITIALIZED) {
+                candidate.release();
+                error = "마이크를 열지 못했습니다.";
+                continue;
+            }
             try {
-                r.setAudioSource(source);
-                r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
-                r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
-                r.setAudioSamplingRate(44100);
-                r.setAudioEncodingBitRate(64000);
-                r.setOutputFile(file.getAbsolutePath());
-                r.prepare();
-                r.start();
-                recorder = r;
-                currentFile = file;
+                currentFile = new File(callsDir(this), "pending-" + startedAt + ".tmp");
+                file = new RandomAccessFile(currentFile, "rw");
+                file.setLength(0);
+                file.write(wavHeader(0));
+                dataBytes = 0;
+                peakRms = 0;
+                lastLoudAt = startedAt;
+                warned = false;
+                audio = candidate;
+                audio.startRecording();
                 recordingCall = true;
-                log("통화 녹음 중 (" + sourceName(source) + ")", null);
-                updateNotification("통화 녹음 중", "이 통화를 자동으로 녹음하고 있습니다.");
+                capturing = true;
+                enableSpeakerAssist();
+                capture = new Thread(this::captureLoop, "baronote-call-capture");
+                capture.start();
+                log("통화 녹음 중 (" + (source == MediaRecorder.AudioSource.MIC ? "마이크" : "음성") + ")", null);
+                updateNotification("통화 녹음 중", "이 통화를 녹음하고 있습니다.");
                 return;
             } catch (Exception e) {
-                error = sourceName(source) + " 사용 불가: " + e.getClass().getSimpleName();
-                r.release();
-                //noinspection ResultOfMethodCallIgnored
-                file.delete();
+                error = e.getClass().getSimpleName();
+                candidate.release();
+                synchronized (fileLock) {
+                    closeFile();
+                }
             }
         }
-        // Both microphone sources refused: the device does not allow recording during this call.
+        recordingCall = false;
         log("통화 녹음 시작 실패", error);
+    }
+
+    /** Reads the microphone, writes the WAV, and tracks the loudest level so silence can be detected. */
+    private void captureLoop() {
+        byte[] buffer = new byte[CHUNK];
+        try {
+            while (capturing) {
+                int n = audio.read(buffer, 0, buffer.length);
+                if (n <= 0) continue;
+                synchronized (fileLock) {
+                    if (file != null) {
+                        file.write(buffer, 0, n);
+                        dataBytes += n;
+                    }
+                }
+                double rms = rmsOf(buffer, n);
+                long now = System.currentTimeMillis();
+                if (rms > peakRms) peakRms = rms;
+                if (rms >= SILENT_RMS) lastLoudAt = now;
+                if (!warned && now - lastLoudAt >= WARN_AFTER_MS && now - startedAt >= WARN_AFTER_MS) {
+                    warned = true;
+                    log("통화 중 음성이 들리지 않습니다", "이 기기는 통화 중 마이크 음성을 전달하지 않을 수 있습니다. 스피커폰을 켜 보세요.");
+                }
+            }
+        } catch (Exception e) {
+            log("통화 녹음 중 오류", e.getMessage());
+        }
     }
 
     private synchronized void endRecording() {
         recordingCall = false;
-        if (recorder == null) return;
-        long durationMs = System.currentTimeMillis() - startedAt;
-        String problem = null;
-        try {
-            recorder.stop();
-        } catch (RuntimeException tooShort) {
-            problem = "녹음 정지 실패(통화가 너무 짧았을 수 있습니다)";
+        if (!capturing) {
+            disableSpeakerAssist();
+            return;
         }
-        releaseRecorder();
-        if (problem == null && currentFile != null && currentFile.length() > 1024) {
-            File done = new File(callsDir(this), "call-" + startedAt + "-" + durationMs + ".m4a");
-            if (currentFile.renameTo(done)) {
-                log("통화 녹음 저장됨", null);
-            } else {
-                //noinspection ResultOfMethodCallIgnored
-                currentFile.delete();
-                log("통화 녹음 저장 실패", "파일 이름을 바꾸지 못했습니다.");
-            }
-        } else {
-            if (currentFile != null) {
-                //noinspection ResultOfMethodCallIgnored
-                currentFile.delete();
-            }
-            // Usually the device recorded silence: it does not pass the call's audio to apps.
-            log("통화 녹음이 비어 저장되지 않음", problem != null ? problem : "통화 중 마이크 음성이 전달되지 않았습니다. 스피커폰을 켜 보세요.");
-        }
-        currentFile = null;
+        stopCapture(true);
+        disableSpeakerAssist();
         updateNotification("통화 자동 녹음 대기 중", "전화를 받으면 자동으로 녹음합니다.");
     }
 
-    private void releaseRecorder() {
-        if (recorder == null) return;
-        try {
-            recorder.release();
-        } catch (RuntimeException ignored) {
-            // already released
+    /** Stops the capture thread and the microphone. Keeps the file only when sound was captured and keep is true. */
+    private void stopCapture(boolean keep) {
+        capturing = false;
+        Thread t = capture;
+        capture = null;
+        if (t != null) {
+            try {
+                t.join(3000);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
         }
-        recorder = null;
+        if (audio != null) {
+            try {
+                audio.stop();
+            } catch (IllegalStateException ignored) {
+                // already stopped
+            }
+            audio.release();
+            audio = null;
+        }
         recordingCall = false;
+        long duration = System.currentTimeMillis() - startedAt;
+        boolean hasSound = peakRms >= SILENT_RMS && dataBytes > 0;
+        File temp = currentFile;
+        synchronized (fileLock) {
+            try {
+                if (file != null && keep && hasSound) {
+                    file.seek(0);
+                    file.write(wavHeader(dataBytes));
+                }
+            } catch (IOException e) {
+                keep = false;
+            }
+            closeFile();
+        }
+        if (temp == null) return;
+        if (keep && hasSound) {
+            File done = new File(callsDir(this), "call-" + startedAt + "-" + duration + ".wav");
+            if (temp.renameTo(done)) {
+                log("통화 녹음 저장됨", null);
+            } else {
+                //noinspection ResultOfMethodCallIgnored
+                temp.delete();
+                log("통화 녹음 저장 실패", "파일 이름을 바꾸지 못했습니다.");
+            }
+        } else {
+            //noinspection ResultOfMethodCallIgnored
+            temp.delete();
+            if (keep) {
+                // Silence: say so, with the way out, instead of pretending a recording was saved.
+                log("통화 녹음이 무음이라 저장하지 않음",
+                        "통화 중 마이크에서 소리가 잡히지 않았습니다. 이 기기는 통화 중 녹음을 막을 수 있습니다. 스피커폰을 켜거나, 통화 뒤 직접 녹음을 이용하세요.");
+            }
+        }
+    }
+
+    /** Caller holds fileLock. */
+    private void closeFile() {
+        try {
+            if (file != null) file.close();
+        } catch (IOException ignored) {
+            // already closed
+        } finally {
+            file = null;
+        }
+    }
+
+    /** Turns the speakerphone on for the call (when enabled) so the other party's voice reaches the microphone. */
+    private void enableSpeakerAssist() {
+        speakerChanged = false;
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        if (!prefs.getBoolean(PREF_SPEAKER, true)) return;
+        AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+        if (am == null || am.isSpeakerphoneOn()) return;
+        try {
+            am.setSpeakerphoneOn(true);
+            speakerChanged = am.isSpeakerphoneOn();
+        } catch (SecurityException ignored) {
+            // the permission is missing; recording still proceeds without the speakerphone
+        }
+    }
+
+    private void disableSpeakerAssist() {
+        if (!speakerChanged) return;
+        AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+        if (am != null) am.setSpeakerphoneOn(false);
+        speakerChanged = false;
     }
 
     private void shutdown() {
@@ -242,6 +358,28 @@ public class CallRecordingService extends Service {
         log("통화 감지 중지", null);
         stopForeground(true);
         stopSelf();
+    }
+
+    private static double rmsOf(byte[] pcm, int n) {
+        double sum = 0;
+        int count = 0;
+        for (int i = 0; i + 1 < n; i += 2) {
+            short s = (short) ((pcm[i] & 0xff) | (pcm[i + 1] << 8));
+            double v = s / 32768.0;
+            sum += v * v;
+            count++;
+        }
+        return count == 0 ? 0 : Math.sqrt(sum / count);
+    }
+
+    /** 44-byte PCM WAV header for 16 kHz, mono, 16-bit. */
+    static byte[] wavHeader(long dataBytes) {
+        java.nio.ByteBuffer b = java.nio.ByteBuffer.allocate(WAV_HEADER).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        b.put("RIFF".getBytes()).putInt((int) (36 + dataBytes)).put("WAVE".getBytes());
+        b.put("fmt ".getBytes()).putInt(16).putShort((short) 1).putShort((short) 1)
+                .putInt(RATE).putInt(RATE * 2).putShort((short) 2).putShort((short) 16);
+        b.put("data".getBytes()).putInt((int) dataBytes);
+        return b.array();
     }
 
     private void startForegroundCompat(Notification notification) {

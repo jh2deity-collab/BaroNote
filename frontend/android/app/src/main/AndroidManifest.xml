@@ -59,6 +59,8 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Auto call recording: detect when a call is answered or ends. -->
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <!-- Switches the speakerphone on during an auto-recorded call, so the other party is picked up by the microphone. -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- Keep the call listener running in the background with a visible notification. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
