@@ -15,8 +15,6 @@ const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
 const RELEASES = "https://github.com/jh2deity-collab/BaroNote/releases";
 const APK_URL = `${RELEASES}/latest/download/BaroNote.apk`;
 const CHECKSUM_URL = `${RELEASES}/latest/download/BaroNote.apk.sha256`;
-// The installer app: fetches the latest BaroNote, checks it, and opens the system installer.
-const INSTALLER_URL = `${RELEASES}/latest/download/BaroNoteInstaller.apk`;
 
 type Mode = "android" | "ios" | "kakao-android" | "kakao-ios" | "desktop";
 
@@ -139,24 +137,21 @@ function AndroidInstall() {
   return (
     <div className="mt-7 space-y-6">
       <a
-        href={INSTALLER_URL}
+        href={APK_URL}
         download
         className="group flex h-14 w-full items-center justify-center gap-3 rounded-2xl bg-gradient-to-r from-emerald-300 via-cyan-300 to-sky-400 text-base font-semibold text-obsidian shadow-[0_18px_40px_-16px_rgba(52,211,153,0.9)] transition hover:brightness-105 active:scale-[0.98]"
       >
         <Download className="h-5 w-5 transition group-hover:-translate-y-0.5" />
-        설치 프로그램 받기
+        BaroNote 설치 파일 받기
       </a>
-      <p className="text-center text-[11px] text-ink-muted">BaroNote 설치 프로그램 · 최신 버전을 받아 설치합니다</p>
+      <p className="text-center text-[11px] text-ink-muted">BaroNote.apk · 약 6MB · 최신 버전</p>
       <Steps
         items={[
-          { title: "설치 프로그램 받기", body: "버튼을 누르고 받은 BaroNoteInstaller.apk를 엽니다." },
-          { title: "설치 권한 허용", body: "‘출처를 알 수 없는 앱 허용’을 켜고 다시 돌아옵니다." },
-          { title: "BaroNote 받아서 설치", body: "설치 프로그램이 최신 BaroNote를 확인한 뒤 설치 창을 엽니다." },
+          { title: "다운로드", body: "받기 버튼을 누르면 BaroNote.apk가 저장됩니다." },
+          { title: "파일 열기", body: "알림창이나 다운로드 목록에서 파일을 누릅니다." },
+          { title: "설치", body: "‘출처를 알 수 없는 앱 허용’을 켠 뒤 설치를 누르세요. 보안 경고가 뜨면 내용을 확인하고 설치를 진행하세요." },
         ]}
       />
-      <a href={APK_URL} download className="block text-center text-xs text-ink-muted underline-offset-2 hover:text-ink hover:underline">
-        설치 프로그램 없이 BaroNote.apk 직접 받기
-      </a>
     </div>
   );
 }
