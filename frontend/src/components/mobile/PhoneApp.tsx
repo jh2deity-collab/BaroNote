@@ -25,6 +25,8 @@ import {
   resumeAutoCall,
   startNativeRecording,
   stopNativeRecording,
+  importNativeFile,
+  IMPORT_EXTENSIONS,
   transcribeNativeFile,
   type SpeechEvent,
   type SpeechStatus,
@@ -45,6 +47,22 @@ function pickMime(): string | undefined {
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const defaultTitle = (startedMs: number) => `이동 녹음 ${formatRecorded(new Date(startedMs).toISOString())}`;
+
+/** Length of an audio file in seconds (0 when the browser cannot tell). */
+function audioDuration(file: File): Promise<number> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const audio = new Audio();
+    const done = (value: number) => {
+      URL.revokeObjectURL(url);
+      resolve(Number.isFinite(value) ? value : 0);
+    };
+    audio.preload = "metadata";
+    audio.onloadedmetadata = () => done(audio.duration);
+    audio.onerror = () => done(0);
+    audio.src = url;
+  });
+}
 
 interface Phrase {
   id: number;
@@ -80,6 +98,8 @@ function Home() {
     error: null,
   });
   const [busy, setBusy] = useState<{ id: string; percent: number } | null>(null);
+  const [importing, setImporting] = useState<number | null>(null);
+  const importInput = useRef<HTMLInputElement>(null);
 
   const [autoOn, setAutoOn] = useState(false);
   const [autoBusy, setAutoBusy] = useState(false);
@@ -403,6 +423,26 @@ function Home() {
     }
   };
 
+  // Imports a recording made with the phone's own call recorder (the way around the call microphone limit).
+  const importFile = async (file: File) => {
+    setError(null);
+    setNotice(null);
+    setImporting(0);
+    try {
+      const duration = await audioDuration(file);
+      const started = file.lastModified || Date.now();
+      const title = `가져온 녹음 ${formatRecorded(new Date(started).toISOString())}`;
+      await importNativeFile(file, duration, title, (p) => setImporting(p));
+      await refreshLibrary();
+      setNotice("녹음 파일을 가져왔습니다. 녹취 버튼으로 받아쓸 수 있습니다.");
+    } catch (e) {
+      setError(`가져오지 못했습니다: ${errorText(e)}`);
+    } finally {
+      setImporting(null);
+      if (importInput.current) importInput.current.value = "";
+    }
+  };
+
   const installRecognizer = async () => {
     setEngine((e) => ({ ...e, progress: 0, error: null }));
     try {
@@ -574,18 +614,44 @@ function Home() {
       {notice && !error && <p className="rounded-xl border border-amber-400/30 bg-amber-400/10 p-3 text-center text-xs text-amber-100">{notice}</p>}
 
       <section id="library" className="w-full scroll-mt-6">
-        <div className="mb-3 px-1">
-          <p className="text-[11px] uppercase tracking-[0.18em] text-ink-muted">내 녹음</p>
-          {library.length > 0 && (
-            <p className="mt-0.5 text-xs text-ink-muted">
-              {library.length}개 · 총 {formatTotal(totalSec)}
-            </p>
+        <div className="mb-3 flex items-end justify-between px-1">
+          <div>
+            <p className="text-[11px] uppercase tracking-[0.18em] text-ink-muted">내 녹음</p>
+            {library.length > 0 && (
+              <p className="mt-0.5 text-xs text-ink-muted">
+                {library.length}개 · 총 {formatTotal(totalSec)}
+              </p>
+            )}
+          </div>
+          {native && (
+            <>
+              <input
+                ref={importInput}
+                type="file"
+                accept="audio/*"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void importFile(file);
+                }}
+              />
+              <button
+                onClick={() => importInput.current?.click()}
+                disabled={importing !== null}
+                className="flex h-8 items-center gap-1.5 rounded-full border border-line bg-surface/80 px-3 text-[11px] text-ink-muted transition hover:text-ink disabled:opacity-50"
+              >
+                {importing !== null ? `가져오는 중 ${importing}%` : "녹음 파일 가져오기"}
+              </button>
+            </>
           )}
         </div>
         {library.length === 0 ? (
           <div className="rounded-3xl border border-dashed border-white/10 py-10 text-center">
             <p className="text-sm text-ink-muted">아직 녹음이 없습니다</p>
             <p className="mt-1 text-xs text-ink-muted/70">녹음하거나 통화 자동 녹음을 켜면 여기에 쌓입니다.</p>
+            <p className="mx-6 mt-3 text-[11px] leading-relaxed text-ink-muted/70">
+              통화 중 앱 녹음이 막히는 기기라면, 휴대폰 기본 통화 녹음으로 녹음한 파일을 위의 ‘녹음 파일 가져오기’로 가져오세요.
+            </p>
           </div>
         ) : (
           <ul className="space-y-2">

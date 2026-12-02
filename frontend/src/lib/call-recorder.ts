@@ -56,6 +56,9 @@ interface CallRecorderPlugin {
   list(): Promise<{ files: { name: string; started_ms: number; duration_ms: number }[] }>;
   read(options: { name: string }): Promise<{ base64: string }>;
   remove(options: { name: string }): Promise<void>;
+  importBegin(options: { ext: string }): Promise<{ id: string }>;
+  importChunk(options: { id: string; base64: string }): Promise<void>;
+  importEnd(options: { id: string; ext: string; startedMs: number; durationMs: number }): Promise<{ name: string; started_ms: number }>;
   recordStart(): Promise<{ started_ms: number; transcribing: boolean }>;
   recordStop(): Promise<{ name: string }>;
   modelStatus(): Promise<{ installed: boolean }>;
@@ -201,9 +204,19 @@ export async function listNativeRecordings(): Promise<NativeRecording[]> {
 }
 
 /** Reads a recording for playback. */
+const MIME: Record<string, string> = {
+  wav: "audio/wav",
+  mp3: "audio/mpeg",
+  aac: "audio/aac",
+  ogg: "audio/ogg",
+  "3gp": "audio/3gpp",
+  amr: "audio/amr",
+  m4a: "audio/mp4",
+};
+
 export async function readNativeAudio(name: string): Promise<Blob> {
   const { base64 } = await CallRecorder.read({ name });
-  const type = name.endsWith(".wav") ? "audio/wav" : "audio/mp4";
+  const type = MIME[name.split(".").pop()?.toLowerCase() ?? ""] ?? "audio/mp4";
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
@@ -244,4 +257,35 @@ export async function transcribeNativeFile(name: string, onProgress: (percent: n
   } finally {
     await handle.remove();
   }
+}
+
+/** Formats the app can import and transcribe (the phone's own call recorder usually saves m4a). */
+export const IMPORT_EXTENSIONS = ["m4a", "mp3", "aac", "wav", "ogg", "3gp", "amr"];
+
+/**
+ * Imports an audio file (for example a call recorded with the phone's built-in call recorder) into the device
+ * library, in chunks, so large files do not have to fit in one bridge message. Resolves with the file's name.
+ */
+export async function importNativeFile(file: File, durationSec: number, title: string, onProgress: (percent: number) => void): Promise<string> {
+  const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
+  if (!IMPORT_EXTENSIONS.includes(ext)) throw new Error("지원하지 않는 형식입니다. (m4a, mp3, aac, wav, ogg, 3gp, amr)");
+  const { id } = await CallRecorder.importBegin({ ext });
+  const CHUNK = 256 * 1024;
+  for (let offset = 0; offset < file.size; offset += CHUNK) {
+    const bytes = new Uint8Array(await file.slice(offset, offset + CHUNK).arrayBuffer());
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    await CallRecorder.importChunk({ id, base64: btoa(binary) });
+    onProgress(Math.min(99, Math.round(((offset + CHUNK) / file.size) * 100)));
+  }
+  const startedMs = file.lastModified || Date.now();
+  const { name, started_ms } = await CallRecorder.importEnd({
+    id,
+    ext,
+    startedMs,
+    durationMs: Math.round(durationSec * 1000),
+  });
+  writeTitle(started_ms, title);
+  onProgress(100);
+  return name;
 }

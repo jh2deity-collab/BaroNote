@@ -70,6 +70,8 @@ public class CallRecordingService extends Service {
     private long lastLoudAt;
     private boolean warned;
     private boolean speakerChanged;
+    /** What happened to the speakerphone on this call, reported with a silent capture. */
+    private String speakerNote = "";
     private boolean receiverRegistered = false;
 
     static boolean isRunning() {
@@ -306,7 +308,7 @@ public class CallRecordingService extends Service {
             if (keep) {
                 // Silence: say so, with the way out, instead of pretending a recording was saved.
                 log("통화 녹음이 무음이라 저장하지 않음",
-                        "통화 중 마이크에서 소리가 잡히지 않았습니다. 이 기기는 통화 중 녹음을 막을 수 있습니다. 스피커폰을 켜거나, 통화 뒤 직접 녹음을 이용하세요.");
+                        "통화 중 마이크에서 소리가 잡히지 않았습니다(" + speakerNote + "). 이 기기는 통화 중 앱 녹음을 막을 수 있습니다. 기본 통화 녹음 기능으로 녹음한 파일을 '녹음 파일 가져오기'로 가져오세요.");
             }
         }
     }
@@ -326,21 +328,41 @@ public class CallRecordingService extends Service {
     private void enableSpeakerAssist() {
         speakerChanged = false;
         SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
-        if (!prefs.getBoolean(PREF_SPEAKER, true)) return;
+        if (!prefs.getBoolean(PREF_SPEAKER, true)) {
+            speakerNote = "스피커폰 꺼짐(설정)";
+            return;
+        }
         AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
-        if (am == null || am.isSpeakerphoneOn()) return;
+        if (am == null) return;
         try {
-            am.setSpeakerphoneOn(true);
-            speakerChanged = am.isSpeakerphoneOn();
-        } catch (SecurityException ignored) {
-            // the permission is missing; recording still proceeds without the speakerphone
+            if (Build.VERSION.SDK_INT >= 31) {
+                // During a call the audio route is set through the communication device; the old speakerphone
+                // switch is ignored on current Android versions.
+                android.media.AudioDeviceInfo speaker = null;
+                for (android.media.AudioDeviceInfo d : am.getAvailableCommunicationDevices()) {
+                    if (d.getType() == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) speaker = d;
+                }
+                if (speaker != null) {
+                    speakerChanged = am.setCommunicationDevice(speaker);
+                }
+                speakerNote = speakerChanged ? "스피커폰 켜짐" : "스피커폰 전환 실패(기기가 허용하지 않음)";
+            } else {
+                am.setSpeakerphoneOn(true);
+                speakerChanged = am.isSpeakerphoneOn();
+                speakerNote = speakerChanged ? "스피커폰 켜짐" : "스피커폰 전환 실패";
+            }
+        } catch (SecurityException e) {
+            speakerNote = "스피커폰 전환 권한 없음";
         }
     }
 
     private void disableSpeakerAssist() {
         if (!speakerChanged) return;
         AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
-        if (am != null) am.setSpeakerphoneOn(false);
+        if (am != null) {
+            if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice();
+            else am.setSpeakerphoneOn(false);
+        }
         speakerChanged = false;
     }
 

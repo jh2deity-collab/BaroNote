@@ -30,7 +30,12 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -51,7 +56,12 @@ import java.util.regex.Pattern;
 )
 public class CallRecorderPlugin extends Plugin {
     // call-<startMs>-<durationMs>.m4a: automatic call recording. rec-<startMs>-<durationMs>.wav: manual recording.
-    private static final Pattern FILE_NAME = Pattern.compile("(call|rec)-(\\d+)-(\\d+)\\.(m4a|wav)");
+    private static final Pattern FILE_NAME = Pattern.compile("(call|rec)-(\\d+)-(\\d+)\\.(m4a|wav|mp3|aac|ogg|3gp|amr)");
+    /** Audio formats that can be imported and transcribed. */
+    static final java.util.Set<String> IMPORT_EXTENSIONS = new java.util.HashSet<>(java.util.Arrays.asList("m4a", "mp3", "aac", "wav", "ogg", "3gp", "amr"));
+    /** Imports in progress: id -> stream writing the .part file. */
+    private static final Map<String, OutputStream> importStreams = new HashMap<>();
+    private static final Map<String, File> importParts = new HashMap<>();
 
     // The manual recording in progress (one at a time).
     private static VoskEngine.Live manualLive;
@@ -121,6 +131,89 @@ public class CallRecorderPlugin extends Plugin {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         getContext().startActivity(intent);
         call.resolve();
+    }
+
+    /** Starts importing a recording made with the phone's own call recorder (or any audio file). Resolves with { id }. */
+    @PluginMethod
+    public void importBegin(PluginCall call) {
+        String ext = call.getString("ext", "").toLowerCase(Locale.ROOT);
+        if (!IMPORT_EXTENSIONS.contains(ext)) {
+            call.reject("지원하지 않는 형식입니다. (m4a, mp3, aac, wav, ogg, 3gp, amr)");
+            return;
+        }
+        String id = UUID.randomUUID().toString().replace("-", "");
+        File part = new File(CallRecordingService.callsDir(getContext()), "import-" + id + "." + ext + ".part");
+        try {
+            OutputStream out = new FileOutputStream(part);
+            importStreams.put(id, out);
+            importParts.put(id, part);
+            JSObject result = new JSObject();
+            result.put("id", id);
+            call.resolve(result);
+        } catch (IOException e) {
+            call.reject("가져오기를 시작하지 못했습니다: " + e.getMessage());
+        }
+    }
+
+    /** Appends one chunk (base64) to an import in progress. */
+    @PluginMethod
+    public void importChunk(PluginCall call) {
+        OutputStream out = importStreams.get(call.getString("id", ""));
+        String data = call.getString("base64", "");
+        if (out == null || data == null) {
+            call.reject("가져오기 정보가 없습니다.");
+            return;
+        }
+        try {
+            out.write(Base64.decode(data, Base64.DEFAULT));
+            call.resolve();
+        } catch (IOException | IllegalArgumentException e) {
+            call.reject("파일을 쓰지 못했습니다: " + e.getMessage());
+        }
+    }
+
+    /** Finishes an import and names the file like the other recordings. Resolves with { name, started_ms }. */
+    @PluginMethod
+    public void importEnd(PluginCall call) {
+        String id = call.getString("id", "");
+        String ext = call.getString("ext", "").toLowerCase(Locale.ROOT);
+        long startedMs = call.getLong("startedMs", System.currentTimeMillis());
+        long durationMs = Math.max(0L, call.getLong("durationMs", 0L));
+        OutputStream out = importStreams.remove(id);
+        File part = importParts.remove(id);
+        if (out == null || part == null || !IMPORT_EXTENSIONS.contains(ext)) {
+            call.reject("가져오기 정보가 없습니다.");
+            return;
+        }
+        try {
+            out.close();
+        } catch (IOException e) {
+            call.reject("파일을 저장하지 못했습니다: " + e.getMessage());
+            return;
+        }
+        if (part.length() == 0) {
+            //noinspection ResultOfMethodCallIgnored
+            part.delete();
+            call.reject("빈 파일입니다.");
+            return;
+        }
+        File dir = CallRecordingService.callsDir(getContext());
+        long started = startedMs;
+        File target = new File(dir, "rec-" + started + "-" + durationMs + "." + ext);
+        while (target.exists()) {
+            started += 1;
+            target = new File(dir, "rec-" + started + "-" + durationMs + "." + ext);
+        }
+        if (!part.renameTo(target)) {
+            //noinspection ResultOfMethodCallIgnored
+            part.delete();
+            call.reject("파일 이름을 바꾸지 못했습니다.");
+            return;
+        }
+        JSObject result = new JSObject();
+        result.put("name", target.getName());
+        result.put("started_ms", started);
+        call.resolve(result);
     }
 
     @PluginMethod
