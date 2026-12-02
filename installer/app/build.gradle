@@ -1,0 +1,45 @@
+plugins {
+    id 'com.android.application'
+}
+
+// The installer app: downloads the latest BaroNote.apk, checks its SHA-256, and opens the system installer.
+// Signed with the same release key as BaroNote when the signing secrets are present (see android.yml).
+android {
+    namespace 'com.snpe.baronote.installer'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.snpe.baronote.installer'
+        minSdk 24
+        targetSdk 35
+        versionCode project.hasProperty('appVersionCode') ? appVersionCode.toInteger() : 1
+        versionName project.hasProperty('appVersionName') ? appVersionName : '1.0.0'
+    }
+
+    signingConfigs {
+        release {
+            if (System.getenv('ANDROID_KEYSTORE_FILE')) {
+                storeFile file(System.getenv('ANDROID_KEYSTORE_FILE'))
+                storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('ANDROID_KEY_ALIAS')
+                keyPassword System.getenv('ANDROID_KEY_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig System.getenv('ANDROID_KEYSTORE_FILE') ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'androidx.core:core:1.13.1'
+}

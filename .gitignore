@@ -28,3 +28,9 @@ frontend/out/
 
 # Web assets copied into the Android project by `cap sync` (rebuilt in CI)
 frontend/android/app/src/main/assets/
+
+# Installer app build outputs
+installer/.gradle/
+installer/build/
+installer/app/build/
+installer/local.properties
