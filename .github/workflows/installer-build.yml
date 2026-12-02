@@ -1,0 +1,35 @@
+name: Installer build
+
+# Builds the BaroNote installer app and keeps the APK as a workflow artifact. Nothing is released here.
+on:
+  push:
+    branches: [main]
+    paths: ['installer/**', '.github/workflows/installer-build.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Build installer (debug, for verification)
+        working-directory: installer
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Keep the APK as an artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BaroNoteInstaller-debug
+          path: installer/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
