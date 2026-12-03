@@ -18,10 +18,11 @@ import java.util.List;
  */
 final class WhisperEngine {
     static final int RATE = 16000;
-    static final String MODEL_NAME = "ggml-small.bin";
+    /** Quantized (5-bit) small multilingual model: about 40% of the full model's size and roughly twice as fast on phones. */
+    static final String MODEL_NAME = "ggml-small-q5_1.bin";
     static final String MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/" + MODEL_NAME;
-    /** The complete model is about 488 MB; anything much smaller is an interrupted download. */
-    static final long MIN_MODEL_BYTES = 400L * 1024 * 1024;
+    /** The quantized model is about 190 MB; anything much smaller is an interrupted download. */
+    static final long MIN_MODEL_BYTES = 150L * 1024 * 1024;
 
     interface Progress {
         void percent(int value);
@@ -89,7 +90,7 @@ final class WhisperEngine {
         }
     }
 
-    /** Downloads the model (about 488 MB, once) into the app's private storage. */
+    /** Downloads the model (about 190 MB, once) into the app's private storage. */
     /**
      * Downloads the model, resuming a partial download when the server supports ranges (an interrupted 490 MB download
      * continues where it stopped instead of starting over).
@@ -152,7 +153,10 @@ final class WhisperEngine {
         synchronized (LOCK) {
             long h = loadedHandle(context);
             long started = System.nanoTime();
-            String result = WhisperNative.transcribe(h, samples, threads());
+            // Encoder frames are 20 ms: audio shorter than 30 s gets an encoder just long enough for it (plus margin).
+            double seconds = samples.length / (double) RATE;
+            int audioCtx = seconds < 30.0 ? Math.min(1500, (int) Math.ceil(seconds * 50) + 32) : 0;
+            String result = WhisperNative.transcribe(h, samples, threads(), audioCtx);
             double elapsedSec = (System.nanoTime() - started) / 1e9;
             double audioSec = samples.length / (double) RATE;
             if (elapsedSec > 0) lastSpeed = audioSec / elapsedSec;

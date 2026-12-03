@@ -35,7 +35,7 @@ Java_com_snpe_baronote_callrec_WhisperNative_free(JNIEnv *, jclass, jlong handle
 // Returns an empty string when recognition failed.
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_snpe_baronote_callrec_WhisperNative_transcribe(JNIEnv *env, jclass, jlong handle, jfloatArray samples,
-                                                        jint threads) {
+                                                        jint threads, jint audioCtx) {
     whisper_context *ctx = reinterpret_cast<whisper_context *>(handle);
     if (ctx == nullptr || samples == nullptr) return env->NewStringUTF("");
 
@@ -54,6 +54,8 @@ Java_com_snpe_baronote_callrec_WhisperNative_transcribe(JNIEnv *env, jclass, jlo
     params.print_timestamps = false;
     params.print_special = false;
     params.initial_prompt = KOREAN_PROMPT;
+    // Short audio: shrink the encoder to the audio length instead of padding every window to 30 s.
+    params.audio_ctx = audioCtx > 0 ? audioCtx : 0;
 
     int rc = whisper_full(ctx, params, pcm, count);
     env->ReleaseFloatArrayElements(samples, pcm, JNI_ABORT);

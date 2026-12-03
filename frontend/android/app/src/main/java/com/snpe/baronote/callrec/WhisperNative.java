@@ -13,6 +13,10 @@ final class WhisperNative {
 
     static native void free(long handle);
 
-    /** Transcribes 16 kHz mono samples. Returns "start_ms<TAB>end_ms<TAB>text" lines, one per segment. */
-    static native String transcribe(long handle, float[] samples, int threads);
+    /**
+     * Transcribes 16 kHz mono samples. audioCtx limits the encoder to the length of the audio (in 20 ms frames, 0 = the
+     * default 30 s): short live windows then cost far less than a full 30 s pass. Returns
+     * "start_ms<TAB>end_ms<TAB>text" lines, one per segment.
+     */
+    static native String transcribe(long handle, float[] samples, int threads, int audioCtx);
 }
