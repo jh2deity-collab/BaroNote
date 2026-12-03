@@ -248,6 +248,8 @@ public class CallRecorderPlugin extends Plugin {
         result.put("recordingCall", CallRecordingService.isRecordingCall());
         result.put("recordingManual", manualLive != null);
         result.put("modelInstalled", SpeechEngine.installed(getContext()));
+        result.put("engineSpeed", WhisperEngine.lastSpeed());
+        result.put("engineLoadMs", WhisperEngine.loadMs());
         result.put("lastEvent", CallRecordingService.lastEvent());
         result.put("lastError", CallRecordingService.lastError());
         result.put("lastAt", CallRecordingService.lastAt());

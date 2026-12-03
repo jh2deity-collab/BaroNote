@@ -66,3 +66,14 @@ export function loadTranscripts(): TranscriptSession[] {
   if (typeof window === "undefined") return [];
   return Object.values(readAll()).sort((a, b) => b.startedAt - a.startedAt);
 }
+
+/** Saves a corrected line of a transcript. */
+export function updateLine(startedAt: number, index: number, text: string) {
+  const all = readAll();
+  const session = all[String(startedAt)];
+  if (!session || !session.lines[index]) return;
+  const clean = text.trim();
+  if (!clean) return;
+  session.lines[index] = { ...session.lines[index], text: clean };
+  window.localStorage.setItem(KEY, JSON.stringify(all));
+}

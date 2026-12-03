@@ -29,6 +29,9 @@ export interface NativeStatus {
   recordingCall: boolean;
   recordingManual: boolean;
   modelInstalled: boolean;
+  /** Last transcription speed in times real time (0 = none yet). */
+  engineSpeed?: number;
+  engineLoadMs?: number;
   lastEvent: string;
   lastError: string;
   lastAt: number;

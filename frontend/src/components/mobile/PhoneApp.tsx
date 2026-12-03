@@ -35,7 +35,7 @@ import { librarySignature, fromNative, fromStored, type LibraryItem } from "@/li
 import { formatRecorded, formatTotal, uuid } from "@/lib/phone-format";
 import { phoneStore, type PendingRecording } from "@/lib/phone-store";
 import { getRecognitionCtor, recognitionErrorMessage, type RecognitionEvent, type SpeechRecognitionLike } from "@/lib/speech";
-import { loadTranscripts, removeTranscript, saveTranscript, type TranscriptLine, type TranscriptSession } from "@/lib/transcript-store";
+import { loadTranscripts, removeTranscript, saveTranscript, updateLine, type TranscriptLine, type TranscriptSession } from "@/lib/transcript-store";
 import { cn, formatClock } from "@/lib/utils";
 
 const BASE = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
@@ -92,7 +92,7 @@ function Home() {
   const [asr, setAsr] = useState<SpeechStatus>({ state: "stopped", message: "" });
   const [diag, setDiag] = useState<{ text: string; tone: "info" | "error" } | null>(null);
 
-  const [engine, setEngine] = useState<{ installed: boolean; progress: number | null; error: string | null }>({
+  const [engine, setEngine] = useState<{ installed: boolean; progress: number | null; error: string | null; speed?: number }>({
     installed: false,
     progress: null,
     error: null,
@@ -134,7 +134,7 @@ function Home() {
   const refreshDiag = useCallback(async () => {
     const s = await readNativeStatus();
     if (!s) return setDiag(null);
-    setEngine((e) => ({ ...e, installed: s.modelInstalled }));
+    setEngine((e) => ({ ...e, installed: s.modelInstalled, speed: s.engineSpeed ?? e.speed }));
     if (s.lastError) setDiag({ text: `${s.lastEvent || "최근 상태"} — ${s.lastError}`, tone: "error" });
     else if (s.lastEvent) setDiag({ text: s.lastEvent, tone: "info" });
     else setDiag(null);
@@ -681,7 +681,12 @@ function Home() {
           installed: engine.installed,
           progress: engine.progress,
           error: engine.error,
+          speed: engine.speed ?? 0,
           onInstall: () => void installRecognizer(),
+        }}
+        onEditLine={(startedAt, index, text) => {
+          updateLine(startedAt, index, text);
+          setSessions(loadTranscripts());
         }}
       />
     </div>

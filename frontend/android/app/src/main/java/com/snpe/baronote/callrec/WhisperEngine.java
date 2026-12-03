@@ -40,6 +40,18 @@ final class WhisperEngine {
 
     private static final Object LOCK = new Object();
     private static long handle = 0;
+    private static volatile long loadMs = 0;
+    /** Speed of the last transcription in times real time (2.0 = twice as fast as the audio). 0 = none yet. */
+    private static volatile double lastSpeed = 0;
+
+    /** Last measured speed (times real time), for the engine status panel. */
+    static double lastSpeed() {
+        return lastSpeed;
+    }
+
+    static long loadMs() {
+        return loadMs;
+    }
 
     private WhisperEngine() {}
 
@@ -68,7 +80,9 @@ final class WhisperEngine {
         synchronized (LOCK) {
             if (handle == 0) {
                 if (!installed(context)) throw new IOException("받아쓰기 엔진이 설치되어 있지 않습니다.");
+                long started = System.currentTimeMillis();
                 handle = WhisperNative.init(modelFile(context).getAbsolutePath());
+                loadMs = System.currentTimeMillis() - started;
                 if (handle == 0) throw new IOException("받아쓰기 엔진을 불러오지 못했습니다.");
             }
             return handle;
@@ -76,18 +90,30 @@ final class WhisperEngine {
     }
 
     /** Downloads the model (about 488 MB, once) into the app's private storage. */
+    /**
+     * Downloads the model, resuming a partial download when the server supports ranges (an interrupted 490 MB download
+     * continues where it stopped instead of starting over).
+     */
     static void install(Context context, Progress progress) throws IOException {
         File target = modelFile(context);
         File part = new File(target.getParentFile(), MODEL_NAME + ".part");
+        long existing = part.isFile() ? part.length() : 0;
         HttpURLConnection conn = (HttpURLConnection) new URL(MODEL_URL).openConnection();
         conn.setConnectTimeout(15000);
         conn.setReadTimeout(60000);
         conn.setInstanceFollowRedirects(true);
+        if (existing > 0) conn.setRequestProperty("Range", "bytes=" + existing + "-");
         try {
-            long total = conn.getContentLengthLong();
-            try (InputStream in = conn.getInputStream(); OutputStream out = new FileOutputStream(part)) {
+            int code = conn.getResponseCode();
+            boolean resume = existing > 0 && code == HttpURLConnection.HTTP_PARTIAL;
+            if (!resume && code != HttpURLConnection.HTTP_OK) {
+                throw new IOException("모델 서버 응답 오류 (" + code + ")");
+            }
+            if (!resume) existing = 0;
+            long total = conn.getContentLengthLong() > 0 ? existing + conn.getContentLengthLong() : 0;
+            long done = existing;
+            try (InputStream in = conn.getInputStream(); OutputStream out = new FileOutputStream(part, resume)) {
                 byte[] buffer = new byte[256 * 1024];
-                long done = 0;
                 int last = -1;
                 int n;
                 while ((n = in.read(buffer)) != -1) {
@@ -125,7 +151,11 @@ final class WhisperEngine {
     static List<Segment> transcribe(Context context, float[] samples, double offsetSec) throws IOException {
         synchronized (LOCK) {
             long h = loadedHandle(context);
+            long started = System.nanoTime();
             String result = WhisperNative.transcribe(h, samples, threads());
+            double elapsedSec = (System.nanoTime() - started) / 1e9;
+            double audioSec = samples.length / (double) RATE;
+            if (elapsedSec > 0) lastSpeed = audioSec / elapsedSec;
             if (result == null) return new ArrayList<>();
             return parse(result, offsetSec);
         }

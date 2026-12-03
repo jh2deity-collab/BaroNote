@@ -1,7 +1,7 @@
 "use client";
 
 import { AnimatePresence, motion } from "framer-motion";
-import { AlertTriangle, Check, ChevronDown, Copy, Download, MessageSquareText, Radio, RotateCw, X } from "lucide-react";
+import { AlertTriangle, Check, ChevronDown, Copy, Download, MessageSquareText, Pencil, Radio, RotateCw, Search, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { type SpeechStatus } from "@/lib/call-recorder";
 import { formatRecorded } from "@/lib/phone-format";
@@ -28,6 +28,7 @@ export function TranscriptScreen({
   sessions,
   onRetry,
   engine,
+  onEditLine,
 }: {
   open: boolean;
   onClose: () => void;
@@ -36,9 +37,19 @@ export function TranscriptScreen({
   /** Shown when recognition failed: restarts it. */
   onRetry?: () => void;
   /** The on-device Korean engine: install it once, then recording and transcription work offline. */
-  engine: { installed: boolean; progress: number | null; error: string | null; onInstall: () => void };
+  engine: { installed: boolean; progress: number | null; error: string | null; speed?: number; onInstall: () => void };
+  /** Corrects one line of a saved transcript. */
+  onEditLine?: (startedAt: number, index: number, text: string) => void;
 }) {
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [editing, setEditing] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const filtered = sessions.filter((s) => {
+    const q = query.trim().toLowerCase();
+    if (!q) return true;
+    return s.title.toLowerCase().includes(q) || s.lines.some((l) => l.text.toLowerCase().includes(q));
+  });
   const [copied, setCopied] = useState<string | null>(null);
   const liveRef = useRef<HTMLDivElement>(null);
 
@@ -109,7 +120,11 @@ export function TranscriptScreen({
                 </span>
                 <div className="min-w-0">
                   <p className="text-sm text-ink">기기 안에서 받아쓰기 준비됨</p>
-                  <p className="text-[11px] text-ink-muted">인터넷 없이 녹음과 녹취가 됩니다</p>
+                  <p className="text-[11px] text-ink-muted">
+                    {engine.speed && engine.speed > 0
+                      ? `최근 처리 속도 ${engine.speed.toFixed(1)}배 (실시간 대비${engine.speed >= 1 ? " · 실시간 가능" : " · 느림, 긴 녹음은 오래 걸릴 수 있음"})`
+                      : "인터넷 없이 녹음과 녹취가 됩니다"}
+                  </p>
                 </div>
               </div>
             ) : (
@@ -212,23 +227,45 @@ export function TranscriptScreen({
             </div>
           </section>
 
-          {/* Earlier transcripts */}
+          {/* Earlier transcripts, with search and line editing */}
           <section className="mt-6 flex min-h-0 flex-1 flex-col">
-            <p className="mb-3 px-1 text-[11px] uppercase tracking-[0.18em] text-ink-muted">지난 녹취 {sessions.length > 0 && `· ${sessions.length}`}</p>
+            <div className="mb-3 flex items-center justify-between px-1">
+              <p className="text-[11px] uppercase tracking-[0.18em] text-ink-muted">지난 녹취 {sessions.length > 0 && `· ${sessions.length}`}</p>
+            </div>
+            {sessions.length > 0 && (
+              <label className="mb-3 flex h-10 items-center gap-2 rounded-2xl border border-line bg-surface/70 px-3">
+                <Search className="h-3.5 w-3.5 text-ink-muted" />
+                <input
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="지난 녹취에서 찾기"
+                  className="min-w-0 flex-1 bg-transparent text-sm text-ink placeholder:text-ink-muted/60 focus:outline-none"
+                />
+                {query && (
+                  <button onClick={() => setQuery("")} aria-label="검색 지우기" className="text-ink-muted hover:text-ink">
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </label>
+            )}
             {sessions.length === 0 ? (
               <div className="rounded-3xl border border-dashed border-white/10 py-8 text-center text-xs text-ink-muted">
                 아직 저장된 녹취가 없습니다
               </div>
+            ) : filtered.length === 0 ? (
+              <div className="rounded-3xl border border-dashed border-white/10 py-8 text-center text-xs text-ink-muted">
+                &lsquo;{query}&rsquo;가 들어간 녹취가 없습니다
+              </div>
             ) : (
               <ul className="min-h-0 flex-1 space-y-2 overflow-y-auto pb-2">
-                {sessions.map((s) => {
+                {filtered.map((s) => {
                   const id = String(s.startedAt);
-                  const open = expanded === id;
+                  const open = expanded === id || query.trim() !== "";
                   const last = s.lines.at(-1)?.at ?? 0;
                   return (
                     <li key={id} className="overflow-hidden rounded-2xl border border-white/[0.06] bg-surface/60">
                       <button
-                        onClick={() => setExpanded(open ? null : id)}
+                        onClick={() => setExpanded(expanded === id ? null : id)}
                         className="flex w-full items-center gap-3 px-4 py-3.5 text-left"
                         aria-expanded={open}
                       >
@@ -249,12 +286,51 @@ export function TranscriptScreen({
                             className="overflow-hidden"
                           >
                             <div className="space-y-3 border-t border-white/[0.06] px-4 py-4">
-                              {s.lines.map((line, i) => (
-                                <div key={i} className="flex gap-3">
-                                  <span className="mt-0.5 shrink-0 font-mono text-[11px] tabular-nums text-ink-muted/80">{mmss(line.at)}</span>
-                                  <p className="text-sm leading-relaxed text-ink">{line.text}</p>
-                                </div>
-                              ))}
+                              {s.lines.map((line, i) => {
+                                const key = `${id}-${i}`;
+                                const hit = query.trim() !== "" && line.text.toLowerCase().includes(query.trim().toLowerCase());
+                                return (
+                                  <div key={key} className={cn("flex gap-3 rounded-lg", hit && "bg-amber-400/10")}>
+                                    <span className="mt-0.5 shrink-0 font-mono text-[11px] tabular-nums text-ink-muted/80">{mmss(line.at)}</span>
+                                    {editing === key ? (
+                                      <form
+                                        className="flex min-w-0 flex-1 gap-2"
+                                        onSubmit={(e) => {
+                                          e.preventDefault();
+                                          onEditLine?.(s.startedAt, i, draft);
+                                          setEditing(null);
+                                        }}
+                                      >
+                                        <input
+                                          autoFocus
+                                          value={draft}
+                                          onChange={(e) => setDraft(e.target.value)}
+                                          className="min-w-0 flex-1 rounded-lg border border-line bg-obsidian px-2 py-1 text-sm text-ink focus:outline-none"
+                                        />
+                                        <button type="submit" className="h-8 rounded-lg bg-emerald-400/20 px-2 text-[11px] text-emerald-200">
+                                          저장
+                                        </button>
+                                      </form>
+                                    ) : (
+                                      <>
+                                        <p className="min-w-0 flex-1 text-sm leading-relaxed text-ink">{line.text}</p>
+                                        {onEditLine && (
+                                          <button
+                                            onClick={() => {
+                                              setEditing(key);
+                                              setDraft(line.text);
+                                            }}
+                                            aria-label="이 줄 고치기"
+                                            className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-ink-muted transition hover:bg-white/5 hover:text-ink"
+                                          >
+                                            <Pencil className="h-3.5 w-3.5" />
+                                          </button>
+                                        )}
+                                      </>
+                                    )}
+                                  </div>
+                                );
+                              })}
                               <button
                                 onClick={() => void copy(s)}
                                 className="mt-1 flex h-9 items-center gap-2 rounded-full border border-line px-4 text-xs text-ink-muted transition hover:text-ink"
