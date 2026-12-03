@@ -45,8 +45,11 @@ public class CallRecordingService extends Service {
     private static final int RATE = 16000;
     private static final int CHUNK = 3200;              // 100 ms at 16 kHz, 16-bit mono
     private static final int WAV_HEADER = 44;
-    /** Below this RMS (full scale 1.0) the capture is treated as silence (about -54 dBFS). */
-    private static final double SILENT_RMS = 0.002;
+    /**
+     * Below this RMS (full scale 1.0, about -62 dBFS) the capture is very quiet. Quiet audio is kept (with a warning);
+     * only a capture where every sample is exactly zero means the device is blocking the microphone.
+     */
+    private static final double QUIET_RMS = 0.0008;
     /** Seconds of silence during a call before the user is told the microphone is not picking up the call. */
     private static final long WARN_AFTER_MS = 15000;
     static final String PREFS = "baronote.callrec";
@@ -67,6 +70,7 @@ public class CallRecordingService extends Service {
     private long startedAt;
     private long dataBytes;
     private double peakRms;
+    private int peakAbs;
     private long lastLoudAt;
     private boolean warned;
     private boolean speakerChanged;
@@ -194,6 +198,7 @@ public class CallRecordingService extends Service {
                 file.write(wavHeader(0));
                 dataBytes = 0;
                 peakRms = 0;
+                peakAbs = 0;
                 lastLoudAt = startedAt;
                 warned = false;
                 audio = candidate;
@@ -232,9 +237,10 @@ public class CallRecordingService extends Service {
                     }
                 }
                 double rms = rmsOf(buffer, n);
+                peakAbs = Math.max(peakAbs, peakAbsOf(buffer, n));
                 long now = System.currentTimeMillis();
                 if (rms > peakRms) peakRms = rms;
-                if (rms >= SILENT_RMS) lastLoudAt = now;
+                if (rms >= QUIET_RMS) lastLoudAt = now;
                 if (!warned && now - lastLoudAt >= WARN_AFTER_MS && now - startedAt >= WARN_AFTER_MS) {
                     warned = true;
                     log("통화 중 음성이 들리지 않습니다", "이 기기는 통화 중 마이크 음성을 전달하지 않을 수 있습니다. 스피커폰을 켜 보세요.");
@@ -279,7 +285,11 @@ public class CallRecordingService extends Service {
         }
         recordingCall = false;
         long duration = System.currentTimeMillis() - startedAt;
-        boolean hasSound = peakRms >= SILENT_RMS && dataBytes > 0;
+        // Blocked: the microphone returned only zeros. Quiet: real sound, just low (keep it).
+        boolean blocked = dataBytes > 0 && peakAbs == 0;
+        boolean hasSound = dataBytes > 0 && !blocked;
+        boolean quiet = hasSound && peakRms < QUIET_RMS;
+        String levels = "최대 " + dbfs(peakAbs / 32768.0) + " · 평균 " + dbfs(peakRms) + " · " + speakerNote;
         File temp = currentFile;
         synchronized (fileLock) {
             try {
@@ -296,7 +306,11 @@ public class CallRecordingService extends Service {
         if (keep && hasSound) {
             File done = new File(callsDir(this), "call-" + startedAt + "-" + duration + ".wav");
             if (temp.renameTo(done)) {
-                log("통화 녹음 저장됨", null);
+                if (quiet) {
+                    log("통화 녹음 저장됨(매우 작은 소리)", "소리가 매우 작습니다(" + levels + "). 스피커폰을 켜거나 기본 통화 녹음 파일을 가져오세요.");
+                } else {
+                    log("통화 녹음 저장됨", levels);
+                }
             } else {
                 //noinspection ResultOfMethodCallIgnored
                 temp.delete();
@@ -306,9 +320,9 @@ public class CallRecordingService extends Service {
             //noinspection ResultOfMethodCallIgnored
             temp.delete();
             if (keep) {
-                // Silence: say so, with the way out, instead of pretending a recording was saved.
-                log("통화 녹음이 무음이라 저장하지 않음",
-                        "통화 중 마이크에서 소리가 잡히지 않았습니다(" + speakerNote + "). 이 기기는 통화 중 앱 녹음을 막을 수 있습니다. 기본 통화 녹음 기능으로 녹음한 파일을 '녹음 파일 가져오기'로 가져오세요.");
+                // Blocked: the device returned digital silence. Say so, with the way out.
+                log(blocked ? "통화 녹음이 무음이라 저장하지 않음(기기가 마이크를 막음)" : "통화 녹음이 무음이라 저장하지 않음",
+                        "마이크가 소리를 전혀 돌려주지 않았습니다(" + levels + "). 이 기기는 통화 중 앱의 마이크 입력을 막습니다. 기본 통화 녹음 기능으로 녹음한 파일을 '녹음 파일 가져오기'로 가져오세요.");
             }
         }
     }
@@ -380,6 +394,21 @@ public class CallRecordingService extends Service {
         log("통화 감지 중지", null);
         stopForeground(true);
         stopSelf();
+    }
+
+    private static int peakAbsOf(byte[] pcm, int n) {
+        int peak = 0;
+        for (int i = 0; i + 1 < n; i += 2) {
+            int v = Math.abs((short) ((pcm[i] & 0xff) | (pcm[i + 1] << 8)));
+            if (v > peak) peak = v;
+        }
+        return peak;
+    }
+
+    /** Level in dBFS for a full-scale ratio, as text for the status line. */
+    static String dbfs(double ratio) {
+        if (ratio <= 0) return "무음(0)";
+        return String.format(java.util.Locale.ROOT, "%.0f dBFS", 20 * Math.log10(ratio));
     }
 
     private static double rmsOf(byte[] pcm, int n) {
