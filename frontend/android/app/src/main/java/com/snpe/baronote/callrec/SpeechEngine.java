@@ -34,8 +34,8 @@ final class SpeechEngine {
     static final int RATE = WhisperEngine.RATE;
     /** Speech starts well above this; removing lower rumble helps the recognizer more than it hurts. */
     static final double HIGH_PASS_HZ = 80.0;
-    /** Live transcription works on windows of this many seconds. */
-    static final int LIVE_WINDOW_SEC = 8;
+    /** Live transcription works on windows of this many seconds: shorter windows show text sooner. */
+    static final int LIVE_WINDOW_SEC = 5;
     /** Files are transcribed in blocks of this many seconds to bound memory. */
     static final int FILE_BLOCK_SEC = 300;
     private static final int WAV_HEADER = 44;
@@ -120,12 +120,13 @@ final class SpeechEngine {
             double offset = startSample / (double) RATE;
             worker.execute(() -> {
                 listener.status("hearing", "받아쓰는 중");
+                // Catch Throwable: a failed native library load is an Error, and must not vanish silently.
                 try {
                     List<WhisperEngine.Segment> segments = WhisperEngine.transcribe(context, exact, offset);
                     for (WhisperEngine.Segment s : segments) listener.result(s.text, s.startSec);
                     listener.status("listening", "듣는 중");
-                } catch (Exception e) {
-                    listener.status("error", "받아쓰기 오류: " + e.getMessage());
+                } catch (Throwable e) {
+                    listener.status("error", "받아쓰기 오류: " + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
                 }
             });
         }
@@ -161,7 +162,13 @@ final class SpeechEngine {
         }
         if (audio == null) throw new IOException("마이크를 열 수 없습니다. 다른 앱이 마이크를 쓰고 있는지 확인하세요.");
 
-        Stream stream = installed(context) ? new Stream(context, listener) : null;
+        Stream stream = null;
+        if (installed(context)) {
+            stream = new Stream(context, listener);
+            listener.status("listening", "듣는 중");
+        } else {
+            listener.status("error", "받아쓰기 엔진이 설치되지 않아 실시간 녹취를 하지 않습니다. 녹취 화면에서 설치하세요. 녹음은 계속됩니다.");
+        }
         RandomAccessFile file = new RandomAccessFile(target, "rw");
         file.setLength(0);
         file.write(wavHeader(0));

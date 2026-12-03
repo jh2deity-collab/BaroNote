@@ -277,7 +277,7 @@ function Home() {
       setAsr(
         transcribing
           ? { state: "listening", message: "듣기 준비 중" }
-          : { state: "stopped", message: "받아쓰기 엔진을 설치하면 녹음하면서 실시간으로 녹취됩니다." },
+          : { state: "error", message: "받아쓰기 엔진이 설치되지 않아 실시간 녹취를 하지 않습니다. 녹취 화면에서 설치하세요. 녹음은 계속됩니다." },
       );
     } catch (e) {
       setError(`녹음을 시작할 수 없습니다: ${errorText(e)}`);
