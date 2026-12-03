@@ -167,14 +167,18 @@ final class WhisperEngine {
 
     private static List<Segment> parse(String result, double offsetSec) {
         List<Segment> out = new ArrayList<>();
+        String previous = null;
         for (String line : result.split("\n")) {
             String[] parts = line.split("\t", 3);
             if (parts.length < 3) continue;
             String text = parts[2].trim();
             if (text.isEmpty()) continue;
+            // Drop phrases Whisper invents over quiet audio, and repeats of the line before.
+            if (SpeechGate.isHallucination(text, previous)) continue;
             try {
-                double start = Double.parseDouble(parts[0]) / 1000.0;
-                out.add(new Segment(text, offsetSec + start));
+                double start2 = Double.parseDouble(parts[0]) / 1000.0;
+                out.add(new Segment(text, offsetSec + start2));
+                previous = text;
             } catch (NumberFormatException ignored) {
                 // malformed line: skip
             }

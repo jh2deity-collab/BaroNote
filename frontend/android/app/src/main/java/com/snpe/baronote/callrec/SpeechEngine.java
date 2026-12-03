@@ -117,6 +117,11 @@ final class SpeechEngine {
 
         private void submit(float[] samples, int count, long startSample) {
             float[] exact = count == samples.length ? samples : java.util.Arrays.copyOf(samples, count);
+            // Silent windows are not sent to the model: faster, and no invented text over silence.
+            if (!SpeechGate.hasSpeech(exact, exact.length)) {
+                listener.status("listening", "듣는 중");
+                return;
+            }
             double offset = startSample / (double) RATE;
             worker.execute(() -> {
                 listener.status("hearing", "받아쓰는 중");
@@ -248,15 +253,18 @@ final class SpeechEngine {
         return lines;
     }
 
+    /** Transcribes only the stretches of a block that contain speech; times stay absolute. */
     private static void flushBlock(Context context, float[] samples, int count, long startSample, JSONArray lines)
             throws Exception {
-        float[] exact = count == samples.length ? samples.clone() : java.util.Arrays.copyOf(samples, count);
-        double offset = startSample / (double) RATE;
-        for (WhisperEngine.Segment s : WhisperEngine.transcribe(context, exact, offset)) {
-            JSONObject line = new JSONObject();
-            line.put("text", s.text);
-            line.put("at", s.startSec);
-            lines.put(line);
+        for (int[] range : SpeechGate.speechRanges(samples, count)) {
+            float[] part = java.util.Arrays.copyOfRange(samples, range[0], range[1]);
+            double offset = (startSample + range[0]) / (double) RATE;
+            for (WhisperEngine.Segment s : WhisperEngine.transcribe(context, part, offset)) {
+                JSONObject line = new JSONObject();
+                line.put("text", s.text);
+                line.put("at", s.startSec);
+                lines.put(line);
+            }
         }
     }
 

@@ -1,7 +1,7 @@
 "use client";
 
 import { FileText, Pause, Phone, Play, Trash2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { type LibraryItem } from "@/lib/library";
 import { formatRecorded } from "@/lib/phone-format";
 import { cn, formatClock } from "@/lib/utils";
@@ -20,8 +20,11 @@ export function LibraryRow({
   onPlay,
   onTranscribe,
   onDelete,
+  seek,
 }: {
   item: LibraryItem;
+  /** Start playback at this position (seconds); the nonce makes a repeated request count again. */
+  seek?: { at: number; nonce: number } | null;
   transcribed: boolean;
   /** Transcription progress 0–100, or null when idle. */
   busy: number | null;
@@ -32,6 +35,20 @@ export function LibraryRow({
 }) {
   const [open, setOpen] = useState(false);
   const [src, setSrc] = useState<string | null>(null);
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const pendingSeek = useRef<number | null>(null);
+
+  // A request from the transcript screen: open the recording and start from that moment.
+  useEffect(() => {
+    if (!seek) return;
+    pendingSeek.current = seek.at;
+    setOpen(true);
+    if (audioRef.current && audioRef.current.readyState >= 1) {
+      audioRef.current.currentTime = seek.at;
+      pendingSeek.current = null;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [seek?.nonce]);
 
   useEffect(() => {
     if (!open) return;
@@ -109,7 +126,19 @@ export function LibraryRow({
       {open && src && (
         <div className="px-3 pb-3">
           {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
-          <audio controls autoPlay src={src} className="h-10 w-full" />
+          <audio
+            ref={audioRef}
+            controls
+            autoPlay
+            src={src}
+            className="h-10 w-full"
+            onLoadedMetadata={(e) => {
+              if (pendingSeek.current !== null) {
+                e.currentTarget.currentTime = pendingSeek.current;
+                pendingSeek.current = null;
+              }
+            }}
+          />
         </div>
       )}
     </li>

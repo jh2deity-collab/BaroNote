@@ -1,7 +1,8 @@
 "use client";
 
 import { AnimatePresence, motion } from "framer-motion";
-import { AlertTriangle, Check, ChevronDown, Copy, Download, MessageSquareText, Pencil, Radio, RotateCw, Search, X } from "lucide-react";
+import { AlertTriangle, Check, ChevronDown, Copy, Download, MessageSquareText, Pencil, Play, Radio, RotateCw, Search, X } from "lucide-react";
+import { digest, tasksToIcs } from "@/lib/digest";
 import { useEffect, useRef, useState } from "react";
 import { type SpeechStatus } from "@/lib/call-recorder";
 import { formatRecorded } from "@/lib/phone-format";
@@ -29,6 +30,7 @@ export function TranscriptScreen({
   onRetry,
   engine,
   onEditLine,
+  onPlayAt,
 }: {
   open: boolean;
   onClose: () => void;
@@ -40,6 +42,8 @@ export function TranscriptScreen({
   engine: { installed: boolean; progress: number | null; error: string | null; speed?: number; onInstall: () => void };
   /** Corrects one line of a saved transcript. */
   onEditLine?: (startedAt: number, index: number, text: string) => void;
+  /** Opens the recording at this moment (the library plays it from there). */
+  onPlayAt?: (startedAt: number, at: number) => void;
 }) {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -314,6 +318,15 @@ export function TranscriptScreen({
                                     ) : (
                                       <>
                                         <p className="min-w-0 flex-1 text-sm leading-relaxed text-ink">{line.text}</p>
+                                        {onPlayAt && (
+                                          <button
+                                            onClick={() => onPlayAt(s.startedAt, line.at)}
+                                            aria-label="이 시점부터 재생"
+                                            className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-ink-muted transition hover:bg-white/5 hover:text-emerald-300"
+                                          >
+                                            <Play className="h-3.5 w-3.5" />
+                                          </button>
+                                        )}
                                         {onEditLine && (
                                           <button
                                             onClick={() => {
@@ -331,6 +344,7 @@ export function TranscriptScreen({
                                   </div>
                                 );
                               })}
+                              <SessionDigest session={s} />
                               <button
                                 onClick={() => void copy(s)}
                                 className="mt-1 flex h-9 items-center gap-2 rounded-full border border-line px-4 text-xs text-ink-muted transition hover:text-ink"
@@ -350,5 +364,51 @@ export function TranscriptScreen({
         </motion.section>
       )}
     </AnimatePresence>
+  );
+}
+
+/** Decisions, tasks and amounts found in one transcript, and a to-do file for the calendar app. */
+function SessionDigest({ session }: { session: TranscriptSession }) {
+  const d = digest(session.lines);
+  const empty = d.decisions.length + d.tasks.length + d.amounts.length === 0;
+  const saveIcs = () => {
+    const ics = tasksToIcs(session.title, d.tasks, session.startedAt);
+    const url = URL.createObjectURL(new Blob([ics], { type: "text/calendar;charset=utf-8" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `baronote-tasks-${session.startedAt}.ics`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  if (empty) return null;
+  const group = (label: string, items: { text: string; at: number }[]) =>
+    items.length === 0 ? null : (
+      <div>
+        <p className="mb-1.5 text-[10px] uppercase tracking-[0.16em] text-ink-muted">{label}</p>
+        <ul className="space-y-1.5">
+          {items.map((item, i) => (
+            <li key={i} className="flex gap-2 text-xs leading-relaxed text-ink">
+              <span className="mt-px font-mono text-[10px] text-ink-muted/80">{mmss(item.at)}</span>
+              <span className="min-w-0 flex-1">{item.text}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
+  return (
+    <div className="space-y-4 rounded-2xl border border-white/[0.06] bg-obsidian/50 p-4">
+      <p className="text-[11px] uppercase tracking-[0.18em] text-amber-200/80">요약</p>
+      {group("결정 사항", d.decisions)}
+      {group("할 일", d.tasks)}
+      {group("금액·수량", d.amounts)}
+      {d.tasks.length > 0 && (
+        <button
+          onClick={saveIcs}
+          className="flex h-9 items-center gap-2 rounded-full border border-emerald-300/30 bg-emerald-300/10 px-4 text-xs text-emerald-100 transition active:scale-[0.98]"
+        >
+          <Download className="h-3.5 w-3.5" /> 할 일을 캘린더 파일로 받기
+        </button>
+      )}
+    </div>
   );
 }

@@ -99,6 +99,7 @@ function Home() {
   });
   const [busy, setBusy] = useState<{ id: string; percent: number } | null>(null);
   const [importing, setImporting] = useState<number | null>(null);
+  const [seek, setSeek] = useState<{ startedAt: number; at: number; nonce: number } | null>(null);
   const importInput = useRef<HTMLInputElement>(null);
 
   const [autoOn, setAutoOn] = useState(false);
@@ -664,6 +665,7 @@ function Home() {
                 onPlay={playUrl}
                 onTranscribe={transcribeItem}
                 onDelete={removeItem}
+                seek={seek && seek.startedAt === item.startedAt ? { at: seek.at, nonce: seek.nonce } : null}
               />
             ))}
           </ul>
@@ -683,6 +685,11 @@ function Home() {
           error: engine.error,
           speed: engine.speed ?? 0,
           onInstall: () => void installRecognizer(),
+        }}
+        onPlayAt={(startedAt, at) => {
+          setTranscriptOpen(false);
+          setSeek({ startedAt, at, nonce: Date.now() });
+          window.setTimeout(() => document.getElementById("library")?.scrollIntoView({ behavior: "smooth", block: "start" }), 300);
         }}
         onEditLine={(startedAt, index, text) => {
           updateLine(startedAt, index, text);
