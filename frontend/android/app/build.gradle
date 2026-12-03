@@ -11,10 +11,26 @@ android {
         versionCode project.hasProperty('appVersionCode') ? appVersionCode.toInteger() : 1
         versionName project.hasProperty('appVersionName') ? appVersionName : '1.0.0'
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        // On-device speech recognition (whisper.cpp). 64-bit ARM only: every current phone is 64-bit.
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+        externalNativeBuild {
+            cmake {
+                cppFlags '-std=c++17'
+                arguments '-DANDROID_STL=c++_static'
+            }
+        }
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    externalNativeBuild {
+        cmake {
+            path 'src/main/cpp/CMakeLists.txt'
+            version '3.22.1'
         }
     }
     // Release signing comes from environment variables (GitHub secrets in CI). Without a keystore the release
@@ -46,9 +62,6 @@ repositories {
 
 dependencies {
     implementation fileTree(include: ['*.jar'], dir: 'libs')
-    // On-device Korean speech recognition (Vosk). JNA is Vosk's native bridge on Android.
-    implementation "com.alphacephei:vosk-android:0.3.75@aar"
-    implementation "net.java.dev.jna:jna:5.19.1@aar"
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"

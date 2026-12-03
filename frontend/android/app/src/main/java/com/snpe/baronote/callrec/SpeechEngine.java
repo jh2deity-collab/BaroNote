@@ -10,36 +10,34 @@ import android.media.MediaRecorder;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
-import org.vosk.Model;
-import org.vosk.Recognizer;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
 import java.io.RandomAccessFile;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.ShortBuffer;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipInputStream;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 /**
- * On-device Korean speech recognition with Vosk.
+ * On-device speech: one microphone capture feeds the WAV file and the live transcription; saved recordings
+ * (WAV, or m4a/mp3/etc. decoded to 16 kHz mono) are transcribed with Whisper.
  *
- * One microphone capture feeds both the WAV file and the recognizer, so recording and live transcription never
- * compete for the microphone. Saved files (WAV or m4a) are transcribed by decoding them to 16 kHz mono PCM.
+ * Audio is conditioned before recognition (rumble filter, gain control, band-limited resampling). The saved file keeps
+ * the original audio.
  */
-final class VoskEngine {
-    static final int RATE = 16000;
+final class SpeechEngine {
+    static final int RATE = WhisperEngine.RATE;
     /** Speech starts well above this; removing lower rumble helps the recognizer more than it hurts. */
     static final double HIGH_PASS_HZ = 80.0;
-    static final String MODEL_NAME = "vosk-model-small-ko-0.22";
-    static final String MODEL_URL = "https://alphacephei.com/vosk/models/" + MODEL_NAME + ".zip";
+    /** Live transcription works on windows of this many seconds. */
+    static final int LIVE_WINDOW_SEC = 8;
+    /** Files are transcribed in blocks of this many seconds to bound memory. */
+    static final int FILE_BLOCK_SEC = 300;
     private static final int WAV_HEADER = 44;
 
     interface Listener {
@@ -58,12 +56,10 @@ final class VoskEngine {
         void pcm(byte[] bytes, int count) throws Exception;
     }
 
-    private static Model model;
-
-    /** A live recording in progress. */
+    /** Live recording in progress. */
     static final class Live {
         final AudioRecord audio;
-        final Recognizer recognizer;
+        final Stream stream;
         final RandomAccessFile file;
         final Listener listener;
         Thread thread;
@@ -72,104 +68,81 @@ final class VoskEngine {
         AudioDsp.HighPass highPass;
         AudioDsp.Agc agc;
 
-        Live(AudioRecord audio, Recognizer recognizer, RandomAccessFile file, Listener listener) {
+        Live(AudioRecord audio, Stream stream, RandomAccessFile file, Listener listener) {
             this.audio = audio;
-            this.recognizer = recognizer;
+            this.stream = stream;
             this.file = file;
             this.listener = listener;
         }
     }
 
-    static File root(Context context) {
-        File dir = new File(context.getFilesDir(), "vosk");
-        //noinspection ResultOfMethodCallIgnored
-        dir.mkdirs();
-        return dir;
+    /** Live transcription: collects audio into windows and transcribes them one after another on a worker thread. */
+    static final class Stream {
+        private final Context context;
+        private final Listener listener;
+        private final ExecutorService worker = Executors.newSingleThreadExecutor();
+        private final int window = RATE * LIVE_WINDOW_SEC;
+        private final float[] buffer = new float[window];
+        private int fill = 0;
+        private long windowStartSample = 0;
+
+        Stream(Context context, Listener listener) {
+            this.context = context;
+            this.listener = listener;
+        }
+
+        /** Adds 16-bit little-endian mono PCM. */
+        void feed(byte[] pcm, int n) {
+            for (int i = 0; i + 1 < n; i += 2) {
+                short s = (short) ((pcm[i] & 0xff) | (pcm[i + 1] << 8));
+                buffer[fill++] = s / 32768f;
+                if (fill == window) {
+                    submit(buffer.clone(), fill, windowStartSample);
+                    windowStartSample += window;
+                    fill = 0;
+                }
+            }
+        }
+
+        /** Transcribes what is left and waits for every window to finish. */
+        void finish() {
+            if (fill > RATE / 2) submit(buffer.clone(), fill, windowStartSample);
+            worker.shutdown();
+            try {
+                worker.awaitTermination(180, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        private void submit(float[] samples, int count, long startSample) {
+            float[] exact = count == samples.length ? samples : java.util.Arrays.copyOf(samples, count);
+            double offset = startSample / (double) RATE;
+            worker.execute(() -> {
+                listener.status("hearing", "받아쓰는 중");
+                try {
+                    List<WhisperEngine.Segment> segments = WhisperEngine.transcribe(context, exact, offset);
+                    for (WhisperEngine.Segment s : segments) listener.result(s.text, s.startSec);
+                    listener.status("listening", "듣는 중");
+                } catch (Exception e) {
+                    listener.status("error", "받아쓰기 오류: " + e.getMessage());
+                }
+            });
+        }
     }
 
-    static File modelDir(Context context) {
-        return new File(root(context), MODEL_NAME);
-    }
+    private SpeechEngine() {}
 
     static boolean installed(Context context) {
-        return new File(modelDir(context), "am").isDirectory();
+        return WhisperEngine.installed(context);
     }
 
-    private static synchronized Model model(Context context) throws IOException {
-        if (model == null) {
-            if (!installed(context)) throw new IOException("받아쓰기 엔진이 설치되어 있지 않습니다.");
-            model = new Model(modelDir(context).getAbsolutePath());
-        }
-        return model;
-    }
-
-    /** Loads the model ahead of time (in the background), so the first recording does not stall the screen. */
     static void preload(Context context) {
-        try {
-            model(context);
-        } catch (IOException ignored) {
-            // not installed yet; recording still works without transcription
-        }
+        WhisperEngine.preload(context);
     }
 
-    /** Downloads the Korean model once (about 87 MB) and unpacks it into the app's private storage. */
     static void install(Context context, Progress progress) throws IOException {
-        File zip = new File(context.getCacheDir(), MODEL_NAME + ".zip");
-        HttpURLConnection conn = (HttpURLConnection) new URL(MODEL_URL).openConnection();
-        conn.setConnectTimeout(15000);
-        conn.setReadTimeout(30000);
-        conn.setInstanceFollowRedirects(true);
-        try {
-            long total = conn.getContentLengthLong();
-            try (InputStream in = conn.getInputStream(); OutputStream out = new java.io.FileOutputStream(zip)) {
-                byte[] buffer = new byte[64 * 1024];
-                long done = 0;
-                int last = -1;
-                int n;
-                while ((n = in.read(buffer)) != -1) {
-                    out.write(buffer, 0, n);
-                    done += n;
-                    if (total > 0) {
-                        int p = (int) (done * 100 / total);
-                        if (p != last) {
-                            last = p;
-                            progress.percent(p);
-                        }
-                    }
-                }
-            }
-        } finally {
-            conn.disconnect();
-        }
-
-        synchronized (VoskEngine.class) {
-            model = null;
-        }
-        File base = root(context).getCanonicalFile();
-        try (ZipInputStream zin = new ZipInputStream(new FileInputStream(zip))) {
-            ZipEntry entry;
-            while ((entry = zin.getNextEntry()) != null) {
-                File target = new File(base, entry.getName()).getCanonicalFile();
-                // Refuse entries that would leave the model folder.
-                if (!target.getPath().startsWith(base.getPath() + File.separator)) {
-                    throw new IOException("잘못된 모델 파일 경로입니다.");
-                }
-                if (entry.isDirectory()) {
-                    //noinspection ResultOfMethodCallIgnored
-                    target.mkdirs();
-                    continue;
-                }
-                //noinspection ResultOfMethodCallIgnored
-                target.getParentFile().mkdirs();
-                try (OutputStream out = new java.io.FileOutputStream(target)) {
-                    copy(zin, out);
-                }
-            }
-        } finally {
-            //noinspection ResultOfMethodCallIgnored
-            zip.delete();
-        }
-        if (!installed(context)) throw new IOException("모델 파일을 확인하지 못했습니다.");
+        WhisperEngine.install(context, progress::percent);
     }
 
     /** Starts recording to a WAV file and, when the model is installed, live transcription from the same input. */
@@ -188,16 +161,12 @@ final class VoskEngine {
         }
         if (audio == null) throw new IOException("마이크를 열 수 없습니다. 다른 앱이 마이크를 쓰고 있는지 확인하세요.");
 
-        Recognizer recognizer = null;
-        if (installed(context)) {
-            recognizer = new Recognizer(model(context), RATE);
-            recognizer.setWords(true);
-        }
+        Stream stream = installed(context) ? new Stream(context, listener) : null;
         RandomAccessFile file = new RandomAccessFile(target, "rw");
         file.setLength(0);
         file.write(wavHeader(0));
 
-        Live live = new Live(audio, recognizer, file, listener);
+        Live live = new Live(audio, stream, file, listener);
         live.highPass = new AudioDsp.HighPass(RATE, HIGH_PASS_HZ);
         live.agc = new AudioDsp.Agc();
         audio.startRecording();
@@ -206,7 +175,7 @@ final class VoskEngine {
         return live;
     }
 
-    /** Stops the recording and fixes the WAV header so the file plays back. */
+    /** Stops the recording, finishes the live transcription and fixes the WAV header so the file plays back. */
     static void stopLive(Live live) throws IOException {
         live.running = false;
         try {
@@ -220,6 +189,7 @@ final class VoskEngine {
             // already stopped
         }
         live.audio.release();
+        if (live.stream != null) live.stream.finish();
         live.file.seek(0);
         live.file.write(wavHeader(live.dataBytes));
         live.file.close();
@@ -231,73 +201,92 @@ final class VoskEngine {
             while (live.running) {
                 int n = live.audio.read(buffer, 0, buffer.length);
                 if (n <= 0) continue;
+                // The file keeps the original audio; only the recognizer gets the conditioned signal.
                 live.file.write(buffer, 0, n);
                 live.dataBytes += n;
-                if (live.recognizer != null) {
-                    // The file keeps the original audio; only the recognizer gets the conditioned signal.
+                if (live.stream != null) {
                     highPassBytes(buffer, n, live.highPass);
                     agcBytes(buffer, n, live.agc);
-                    if (live.recognizer.acceptWaveForm(buffer, n)) {
-                        emitFinal(live, live.recognizer.getResult());
-                    } else {
-                        String partial = new JSONObject(live.recognizer.getPartialResult()).optString("partial", "").trim();
-                        if (!partial.isEmpty()) live.listener.partial(partial);
-                    }
+                    live.stream.feed(buffer, n);
                 }
-            }
-            if (live.recognizer != null) {
-                emitFinal(live, live.recognizer.getFinalResult());
-                live.recognizer.close();
             }
         } catch (Exception e) {
             live.listener.status("error", "녹음 중 오류: " + e.getMessage());
         }
     }
 
-    private static void emitFinal(Live live, String json) throws Exception {
-        JSONObject object = new JSONObject(json);
-        String text = object.optString("text", "").trim();
-        if (text.isEmpty()) return;
-        live.listener.result(text, startOf(object, (live.dataBytes / 2.0) / RATE));
-    }
-
-    /** Transcribes a saved recording (WAV or m4a). Returns [{text, at}] with times in seconds. */
+    /** Transcribes a saved recording (WAV or m4a and other formats). Resolves to [{text, at}]. */
     static JSONArray transcribe(Context context, File file, Progress progress) throws Exception {
-        Recognizer recognizer = new Recognizer(model(context), RATE);
-        recognizer.setWords(true);
         JSONArray lines = new JSONArray();
-        try {
-            Sink sink = (bytes, count) -> {
-                if (recognizer.acceptWaveForm(bytes, count)) addLine(lines, recognizer.getResult());
-            };
-            if (file.getName().endsWith(".wav")) {
-                readWav(file, sink, progress);
-            } else {
-                decodeCompressed(file, sink, progress);
+        long[] sampleIndex = {0};
+        float[][] block = {new float[RATE * FILE_BLOCK_SEC]};
+        int[] fill = {0};
+        Sink sink = (bytes, count) -> {
+            for (int i = 0; i + 1 < count; i += 2) {
+                short s = (short) ((bytes[i] & 0xff) | (bytes[i + 1] << 8));
+                block[0][fill[0]++] = s / 32768f;
+                if (fill[0] == block[0].length) {
+                    flushBlock(context, block[0], fill[0], sampleIndex[0], lines);
+                    sampleIndex[0] += fill[0];
+                    fill[0] = 0;
+                }
             }
-            addLine(lines, recognizer.getFinalResult());
-        } finally {
-            recognizer.close();
+        };
+        if (file.getName().endsWith(".wav")) {
+            readWav(file, sink, progress);
+        } else {
+            decodeCompressed(file, sink, progress);
         }
+        if (fill[0] > RATE / 2) flushBlock(context, block[0], fill[0], sampleIndex[0], lines);
         return lines;
     }
 
-    private static void addLine(JSONArray lines, String json) throws Exception {
-        JSONObject object = new JSONObject(json);
-        String text = object.optString("text", "").trim();
-        if (text.isEmpty()) return;
-        JSONObject line = new JSONObject();
-        line.put("text", text);
-        line.put("at", startOf(object, 0));
-        lines.put(line);
+    private static void flushBlock(Context context, float[] samples, int count, long startSample, JSONArray lines)
+            throws Exception {
+        float[] exact = count == samples.length ? samples.clone() : java.util.Arrays.copyOf(samples, count);
+        double offset = startSample / (double) RATE;
+        for (WhisperEngine.Segment s : WhisperEngine.transcribe(context, exact, offset)) {
+            JSONObject line = new JSONObject();
+            line.put("text", s.text);
+            line.put("at", s.startSec);
+            lines.put(line);
+        }
     }
 
-    private static double startOf(JSONObject result, double fallback) {
-        JSONArray words = result.optJSONArray("result");
-        if (words != null && words.length() > 0) {
-            return words.optJSONObject(0).optDouble("start", fallback);
+    /** Removes rumble and DC from 16-bit little-endian PCM in place, before it reaches the recognizer. */
+    private static void highPassBytes(byte[] b, int n, AudioDsp.HighPass hp) {
+        for (int i = 0; i + 1 < n; i += 2) {
+            short s = (short) ((b[i] & 0xff) | (b[i + 1] << 8));
+            int v = clamp(Math.round(hp.process(s)));
+            b[i] = (byte) v;
+            b[i + 1] = (byte) (v >> 8);
         }
-        return fallback;
+    }
+
+    /** Levels 16-bit little-endian PCM toward a consistent volume, in place (see AudioDsp.Agc). */
+    private static void agcBytes(byte[] b, int n, AudioDsp.Agc agc) {
+        for (int i = 0; i + 1 < n; i += 2) {
+            short s = (short) ((b[i] & 0xff) | (b[i + 1] << 8));
+            int v = clamp(Math.round(agc.process(s)));
+            b[i] = (byte) v;
+            b[i + 1] = (byte) (v >> 8);
+        }
+    }
+
+    /** Converts resampled samples (16-bit scale) to PCM bytes, conditions them, and passes them to the sink. */
+    private static void emit(float[] samples, AudioDsp.HighPass hp, AudioDsp.Agc agc, Sink sink) throws Exception {
+        if (samples.length == 0) return;
+        byte[] bytes = new byte[samples.length * 2];
+        for (int i = 0; i < samples.length; i++) {
+            int v = clamp(Math.round(agc.process(hp.process(samples[i]))));
+            bytes[2 * i] = (byte) v;
+            bytes[2 * i + 1] = (byte) (v >> 8);
+        }
+        sink.pcm(bytes, bytes.length);
+    }
+
+    private static int clamp(int v) {
+        return Math.max(-32768, Math.min(32767, v));
     }
 
     private static void readWav(File file, Sink sink, Progress progress) throws Exception {
@@ -324,7 +313,7 @@ final class VoskEngine {
         }
     }
 
-    /** Decodes an AAC/m4a recording to 16 kHz mono 16-bit PCM and passes it to the sink. */
+    /** Decodes an AAC/m4a/mp3/etc. recording to 16 kHz mono 16-bit PCM and passes it to the sink. */
     private static void decodeCompressed(File file, Sink sink, Progress progress) throws Exception {
         MediaExtractor extractor = new MediaExtractor();
         extractor.setDataSource(file.getAbsolutePath());
@@ -344,6 +333,7 @@ final class VoskEngine {
         long durationUs = format.containsKey(MediaFormat.KEY_DURATION) ? format.getLong(MediaFormat.KEY_DURATION) : 0;
         int sourceRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE);
         int channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
+
         AudioDsp.Resampler resampler = new AudioDsp.Resampler(sourceRate, RATE);
         AudioDsp.HighPass highPass = new AudioDsp.HighPass(RATE, HIGH_PASS_HZ);
         AudioDsp.Agc agc = new AudioDsp.Agc();
@@ -409,42 +399,6 @@ final class VoskEngine {
         progress.percent(100);
     }
 
-    /** Removes rumble and DC from 16-bit little-endian PCM in place, before it reaches the recognizer. */
-    private static void highPassBytes(byte[] b, int n, AudioDsp.HighPass hp) {
-        for (int i = 0; i + 1 < n; i += 2) {
-            short s = (short) ((b[i] & 0xff) | (b[i + 1] << 8));
-            int v = clamp(Math.round(hp.process(s)));
-            b[i] = (byte) v;
-            b[i + 1] = (byte) (v >> 8);
-        }
-    }
-
-    /** Levels 16-bit little-endian PCM toward a consistent volume, in place (see AudioDsp.Agc). */
-    private static void agcBytes(byte[] b, int n, AudioDsp.Agc agc) {
-        for (int i = 0; i + 1 < n; i += 2) {
-            short s = (short) ((b[i] & 0xff) | (b[i + 1] << 8));
-            int v = clamp(Math.round(agc.process(s)));
-            b[i] = (byte) v;
-            b[i + 1] = (byte) (v >> 8);
-        }
-    }
-
-    /** Converts resampled samples (16-bit scale) to PCM bytes, conditions them, and passes them to the sink. */
-    private static void emit(float[] samples, AudioDsp.HighPass hp, AudioDsp.Agc agc, Sink sink) throws Exception {
-        if (samples.length == 0) return;
-        byte[] bytes = new byte[samples.length * 2];
-        for (int i = 0; i < samples.length; i++) {
-            int v = clamp(Math.round(agc.process(hp.process(samples[i]))));
-            bytes[2 * i] = (byte) v;
-            bytes[2 * i + 1] = (byte) (v >> 8);
-        }
-        sink.pcm(bytes, bytes.length);
-    }
-
-    private static int clamp(int v) {
-        return Math.max(-32768, Math.min(32767, v));
-    }
-
     /** 44-byte PCM WAV header for 16 kHz, mono, 16-bit. */
     static byte[] wavHeader(long dataBytes) {
         ByteBuffer b = ByteBuffer.allocate(WAV_HEADER).order(ByteOrder.LITTLE_ENDIAN);
@@ -454,18 +408,4 @@ final class VoskEngine {
         b.put("data".getBytes()).putInt((int) dataBytes);
         return b.array();
     }
-
-    private static void copy(InputStream in, OutputStream out) throws IOException {
-        byte[] buffer = new byte[64 * 1024];
-        int n;
-        while ((n = in.read(buffer)) != -1) out.write(buffer, 0, n);
-    }
-
-    static byte[] readAll(InputStream in) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        copy(in, out);
-        return out.toByteArray();
-    }
-
-    private VoskEngine() {}
 }

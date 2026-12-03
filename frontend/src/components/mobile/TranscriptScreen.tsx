@@ -120,7 +120,7 @@ export function TranscriptScreen({
                   </span>
                   <div className="min-w-0">
                     <p className="text-sm text-ink">받아쓰기 엔진 설치</p>
-                    <p className="text-[11px] text-ink-muted">한국어 음성 모델 약 87MB · 최초 1회, 와이파이 권장</p>
+                    <p className="text-[11px] text-ink-muted">한국어 음성 모델(Whisper) 약 490MB · 최초 1회, 와이파이 권장</p>
                   </div>
                 </div>
                 {engine.progress !== null ? (

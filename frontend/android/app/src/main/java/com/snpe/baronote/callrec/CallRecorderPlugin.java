@@ -64,7 +64,7 @@ public class CallRecorderPlugin extends Plugin {
     private static final Map<String, File> importParts = new HashMap<>();
 
     // The manual recording in progress (one at a time).
-    private static VoskEngine.Live manualLive;
+    private static SpeechEngine.Live manualLive;
     private static File manualFile;
     private static long manualStartedAt;
 
@@ -74,7 +74,7 @@ public class CallRecorderPlugin extends Plugin {
     public void load() {
         // Load the Korean model in the background as soon as the app starts.
         Context context = getContext();
-        new Thread(() -> VoskEngine.preload(context), "baronote-preload").start();
+        new Thread(() -> SpeechEngine.preload(context), "baronote-preload").start();
     }
 
     @PluginMethod
@@ -247,7 +247,7 @@ public class CallRecorderPlugin extends Plugin {
         result.put("inCall", callActive());
         result.put("recordingCall", CallRecordingService.isRecordingCall());
         result.put("recordingManual", manualLive != null);
-        result.put("modelInstalled", VoskEngine.installed(getContext()));
+        result.put("modelInstalled", SpeechEngine.installed(getContext()));
         result.put("lastEvent", CallRecordingService.lastEvent());
         result.put("lastError", CallRecordingService.lastError());
         result.put("lastAt", CallRecordingService.lastAt());
@@ -328,7 +328,7 @@ public class CallRecorderPlugin extends Plugin {
         }
         long startedAt = System.currentTimeMillis();
         File file = new File(CallRecordingService.callsDir(getContext()), "pending-rec-" + startedAt + ".tmp");
-        VoskEngine.Listener listener = new VoskEngine.Listener() {
+        SpeechEngine.Listener listener = new SpeechEngine.Listener() {
             @Override
             public void partial(String text) {
                 emitSpeech(text, false, 0);
@@ -345,7 +345,7 @@ public class CallRecorderPlugin extends Plugin {
             }
         };
         try {
-            manualLive = VoskEngine.startLive(getContext(), file, listener);
+            manualLive = SpeechEngine.startLive(getContext(), file, listener);
         } catch (Exception e) {
             manualLive = null;
             //noinspection ResultOfMethodCallIgnored
@@ -359,7 +359,7 @@ public class CallRecorderPlugin extends Plugin {
         CallRecordingService.log("녹음 중", null);
         JSObject result = new JSObject();
         result.put("started_ms", startedAt);
-        result.put("transcribing", VoskEngine.installed(getContext()));
+        result.put("transcribing", SpeechEngine.installed(getContext()));
         call.resolve(result);
     }
 
@@ -371,10 +371,10 @@ public class CallRecorderPlugin extends Plugin {
             return;
         }
         long durationMs = System.currentTimeMillis() - manualStartedAt;
-        VoskEngine.Live live = manualLive;
+        SpeechEngine.Live live = manualLive;
         manualLive = null;
         try {
-            VoskEngine.stopLive(live);
+            SpeechEngine.stopLive(live);
         } catch (IOException e) {
             call.reject("녹음을 저장하지 못했습니다: " + e.getMessage());
             return;
@@ -408,7 +408,7 @@ public class CallRecorderPlugin extends Plugin {
     @PluginMethod
     public void modelStatus(PluginCall call) {
         JSObject result = new JSObject();
-        result.put("installed", VoskEngine.installed(getContext()));
+        result.put("installed", SpeechEngine.installed(getContext()));
         call.resolve(result);
     }
 
@@ -418,7 +418,7 @@ public class CallRecorderPlugin extends Plugin {
         Context context = getContext();
         new Thread(() -> {
             try {
-                VoskEngine.install(context, percent -> {
+                SpeechEngine.install(context, percent -> {
                     JSObject data = new JSObject();
                     data.put("percent", percent);
                     postEvent("modelProgress", data);
@@ -442,13 +442,13 @@ public class CallRecorderPlugin extends Plugin {
             return;
         }
         Context context = getContext();
-        if (!VoskEngine.installed(context)) {
+        if (!SpeechEngine.installed(context)) {
             call.reject("받아쓰기 엔진을 먼저 설치하세요.");
             return;
         }
         new Thread(() -> {
             try {
-                JSONArray lines = VoskEngine.transcribe(context, file, percent -> {
+                JSONArray lines = SpeechEngine.transcribe(context, file, percent -> {
                     JSObject data = new JSObject();
                     data.put("name", name);
                     data.put("percent", percent);
