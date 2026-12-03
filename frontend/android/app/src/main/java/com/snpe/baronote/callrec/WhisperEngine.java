@@ -92,7 +92,7 @@ final class WhisperEngine {
 
     /** Downloads the model (about 190 MB, once) into the app's private storage. */
     /**
-     * Downloads the model, resuming a partial download when the server supports ranges (an interrupted 490 MB download
+     * Downloads the model, resuming a partial download when the server supports ranges (an interrupted download
      * continues where it stopped instead of starting over).
      */
     static void install(Context context, Progress progress) throws IOException {
